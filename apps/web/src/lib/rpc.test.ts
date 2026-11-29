@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeAbiParams, selectorOf } from './codec';
 import { DEFAULT_FIXTURES, NETWORKS } from './networks';
 import {
+  TEZOS_L1_MAINNET_RPCS,
   captureBlockPinnedSnapshot,
   diffSnapshots,
   fetchGatewayHealth,
+  fetchTezosManagerKey,
   inspectCrossRuntimeIdentity,
   runMichelsonScriptView,
 } from './rpc';
@@ -217,5 +219,86 @@ describe('rpc — gateway health, identity inspection, and block-pinned state di
     );
     expect(res.ok).toBe(true);
     expect(res.data).toEqual({ prim: 'Pair', args: [{ int: '1' }, { int: '0' }] });
+  });
+
+  it('fetches revealed manager_key directly from the active network Michelson RPC when available', async () => {
+    const net = NETWORKS.previewnet;
+    const requestedUrls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.startsWith(net.michelson.rpcUrl)) {
+          return jsonResponse(DEFAULT_FIXTURES.alicePubKey);
+        }
+        return jsonResponse(null);
+      }),
+    );
+
+    const res = await fetchTezosManagerKey(net, DEFAULT_FIXTURES.aliceTz1);
+    expect(res.found).toBe(true);
+    expect(res.publicKey).toBe(DEFAULT_FIXTURES.alicePubKey);
+    expect(res.sourceLabel).toBe(`${net.label} Michelson RPC`);
+    expect(res.rpcUrl).toBe(net.michelson.rpcUrl);
+    // Should short-circuit without calling Tezos L1 fallbacks
+    expect(requestedUrls).toHaveLength(1);
+  });
+
+  it('falls back to Tezos L1 Mainnet (octez.io) when active network returns null manager_key', async () => {
+    const net = NETWORKS.previewnet;
+    const tz2Addr = 'tz2K1rDmszPuzVQYUcyDFxeSm7ZEJdDvhXx4';
+    const sppkKey = 'sppk7dC1DnZSvCkRYYbkxxxJ2icEZRCk8SJvW1SkdZ3rt4SbreNUMJG';
+    const requestedUrls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.startsWith(net.michelson.rpcUrl)) {
+          return jsonResponse(null);
+        }
+        if (url.startsWith(TEZOS_L1_MAINNET_RPCS[0].url)) {
+          return jsonResponse(sppkKey);
+        }
+        return jsonResponse(null);
+      }),
+    );
+
+    const res = await fetchTezosManagerKey(net, tz2Addr);
+    expect(res.found).toBe(true);
+    expect(res.publicKey).toBe(sppkKey);
+    expect(res.sourceLabel).toBe('Tezos L1 Mainnet (octez.io)');
+    expect(res.rpcUrl).toBe('https://tezos-mainnet.octez.io');
+    expect(res.checkedSources).toEqual([
+      `${net.label} Michelson RPC`,
+      'Tezos L1 Mainnet (octez.io)',
+    ]);
+    expect(requestedUrls).toHaveLength(2);
+  });
+
+  it('handles unrevealed accounts and rejects tz4 / KT1 / 0x cleanly without wasted RPC calls', async () => {
+    const net = NETWORKS.previewnet;
+    const fetchSpy = vi.fn(async () => jsonResponse(null));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    // Invalid/non-implicit addresses fail immediately without hitting fetch
+    const tz4Res = await fetchTezosManagerKey(net, DEFAULT_FIXTURES.sampleTz4Rejected);
+    expect(tz4Res.found).toBe(false);
+    expect(tz4Res.error).toMatch(/tz4/i);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const evmRes = await fetchTezosManagerKey(net, DEFAULT_FIXTURES.freeRoutePoolEvm);
+    expect(evmRes.found).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Valid tz1 that returns null across all 3 RPCs returns helpful guidance
+    const unrevealed = await fetchTezosManagerKey(net, DEFAULT_FIXTURES.aliceTz1);
+    expect(unrevealed.found).toBe(false);
+    expect(unrevealed.checkedSources).toHaveLength(3);
+    expect(unrevealed.error).toContain('octez-client show address');
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
   });
 });

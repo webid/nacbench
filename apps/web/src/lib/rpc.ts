@@ -6,6 +6,7 @@ import {
   encodeResolveAddressCalldata,
   isTz4Address,
   isValidEvmAddress,
+  isValidTezosXAddress,
 } from './codec';
 import { SAFE_SINGLETON_FACTORY } from './networks';
 import type {
@@ -478,4 +479,88 @@ export async function runMichelsonScriptView(
     return { ok: false, error: res.error ?? 'run_script_view failed' };
   }
   return { ok: true, data: res.result?.data ?? res.result };
+}
+
+export const TEZOS_L1_MAINNET_RPCS: ReadonlyArray<{ label: string; url: string }> = [
+  { label: 'Tezos L1 Mainnet (octez.io)', url: 'https://tezos-mainnet.octez.io' },
+  { label: 'Tezos L1 Mainnet (TzKT)', url: 'https://rpc.tzkt.io/mainnet' },
+];
+
+export interface ManagerKeyLookupResult {
+  found: boolean;
+  publicKey?: string;
+  sourceLabel?: string;
+  rpcUrl?: string;
+  checkedSources: string[];
+  error?: string;
+}
+
+const VALID_TEZOS_PUBKEY_RE = /^(edpk|sppk|p2pk)[1-9A-HJ-NP-Za-km-z]{45,60}$/;
+
+/**
+ * Look up an implicit Tezos account's revealed Base58Check public key (edpk/sppk/p2pk)
+ * via `/chains/main/blocks/head/context/contracts/<tzAddr>/manager_key`.
+ * Queries the active network's Michelson RPC first, then falls back to CORS-enabled
+ * Tezos L1 Mainnet public RPCs (useful when an account is revealed on L1 but not yet on Tezos X).
+ */
+export async function fetchTezosManagerKey(
+  network: NetworkConfig,
+  tzAddress: string,
+): Promise<ManagerKeyLookupResult> {
+  const addr = tzAddress.trim();
+  if (isTz4Address(addr)) {
+    return {
+      found: false,
+      checkedSources: [],
+      error: 'BLS12-381 tz4 addresses are not supported on Tezos X yet.',
+    };
+  }
+  if (!/^tz[123]/.test(addr) || !isValidTezosXAddress(addr)) {
+    return {
+      found: false,
+      checkedSources: [],
+      error: 'Enter a valid tz1, tz2, or tz3 implicit Tezos address to fetch its public key.',
+    };
+  }
+
+  const sources: Array<{ label: string; url: string }> = [];
+  const seenUrls = new Set<string>();
+  const pushSource = (label: string, url: string) => {
+    const normalized = url.replace(/\/$/, '');
+    if (!normalized || seenUrls.has(normalized)) return;
+    seenUrls.add(normalized);
+    sources.push({ label, url: normalized });
+  };
+
+  pushSource(`${network.label} Michelson RPC`, network.michelson.rpcUrl);
+  for (const fallback of TEZOS_L1_MAINNET_RPCS) {
+    pushSource(fallback.label, fallback.url);
+  }
+
+  const checkedSources: string[] = [];
+  const path = `/chains/main/blocks/head/context/contracts/${addr}/manager_key`;
+
+  for (const src of sources) {
+    checkedSources.push(src.label);
+    const res = await michelsonGet<string | null>(src.url, path, 8_000);
+    if (res.ok && typeof res.result === 'string') {
+      const candidate = res.result.trim();
+      if (VALID_TEZOS_PUBKEY_RE.test(candidate)) {
+        return {
+          found: true,
+          publicKey: candidate,
+          sourceLabel: src.label,
+          rpcUrl: src.url,
+          checkedSources,
+        };
+      }
+    }
+  }
+
+  return {
+    found: false,
+    checkedSources,
+    error:
+      'Public key is not revealed on this network or Tezos L1 Mainnet yet. Run `octez-client show address <alias>` or copy it from your wallet.',
+  };
 }

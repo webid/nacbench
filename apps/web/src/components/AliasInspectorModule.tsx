@@ -29,6 +29,7 @@ import type {
 import {
   captureBlockPinnedSnapshot,
   diffSnapshots,
+  fetchTezosManagerKey,
   inspectCrossRuntimeIdentity,
 } from '../lib/rpc';
 import {
@@ -300,6 +301,9 @@ export function AliasInspectorModule({
   const [matTzAddress, setMatTzAddress] = useState<string>(DEFAULT_FIXTURES.aliceTz1);
   const [matPublicKey, setMatPublicKey] = useState<string>(DEFAULT_FIXTURES.alicePubKey);
   const [matEvmAddress, setMatEvmAddress] = useState<string>(DEFAULT_FIXTURES.freeRoutePoolEvm);
+  const [pkLoading, setPkLoading] = useState<boolean>(false);
+  const [pkStatus, setPkStatus] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
+  const pkFetchSeqRef = useRef(0);
   const [txState, setTxState] = useState<TxLifecycleState>({ phase: 'idle' });
 
   // Step 3: Block-Pinned Dual-Runtime State-Diff state
@@ -568,17 +572,67 @@ export function AliasInspectorModule({
   const canaryBigMapId =
     canaryAddrs.source === 'unconfigured' ? null : String(canaryAddrs.pingsBigMapId ?? 2294);
 
+  const handleFetchPublicKey = useCallback(
+    async (explicitTzAddr?: string) => {
+      const target = (explicitTzAddr ?? matTzAddress).trim();
+      const seq = ++pkFetchSeqRef.current;
+      setPkLoading(true);
+      setPkStatus(null);
+      try {
+        const res = await fetchTezosManagerKey(network, target);
+        if (seq !== pkFetchSeqRef.current) return;
+        if (res.found && res.publicKey) {
+          setMatPublicKey(res.publicKey);
+          setTxState({ phase: 'idle' });
+          setPkStatus({
+            tone: 'ok',
+            text: `Fetched via ${res.sourceLabel ?? 'Tezos RPC'}`,
+          });
+        } else {
+          setPkStatus({
+            tone: 'warn',
+            text:
+              res.error ??
+              'Public key not revealed on-chain yet. Run `octez-client show address <alias>` or copy it from your wallet.',
+          });
+        }
+      } catch (err) {
+        if (seq !== pkFetchSeqRef.current) return;
+        setPkStatus({
+          tone: 'warn',
+          text: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        if (seq === pkFetchSeqRef.current) {
+          setPkLoading(false);
+        }
+      }
+    },
+    [matTzAddress, network],
+  );
+
   const loadIntoMaterializer = (addr: string) => {
-    if (isValidEvmAddress(addr)) {
-      setMatEvmAddress(addr);
+    const trimmed = addr.trim();
+    if (isValidEvmAddress(trimmed)) {
+      setMatEvmAddress(trimmed);
       setMaterializeTab('michelson_gateway');
     } else {
-      setMatTzAddress(addr);
-      if (addr === DEFAULT_FIXTURES.aliceTz1) {
-        setMatPublicKey(DEFAULT_FIXTURES.alicePubKey);
-      }
+      const prevAddr = matTzAddress.trim();
+      setMatTzAddress(trimmed);
       setTxState({ phase: 'idle' });
+      setPkStatus(null);
       setMaterializeTab('evm_precompile');
+
+      if (trimmed === DEFAULT_FIXTURES.aliceTz1) {
+        setMatPublicKey(DEFAULT_FIXTURES.alicePubKey);
+      } else if (trimmed !== prevAddr || !matPublicKey.trim()) {
+        if (trimmed !== prevAddr) {
+          setMatPublicKey('');
+        }
+        if (/^tz[123]/.test(trimmed)) {
+          void handleFetchPublicKey(trimmed);
+        }
+      }
     }
     setStep('materialize');
   };
@@ -993,6 +1047,9 @@ export function AliasInspectorModule({
                   type="button"
                   className="btn btn-ghost btn-sm"
                   onClick={() => {
+                    pkFetchSeqRef.current++;
+                    setPkLoading(false);
+                    setPkStatus(null);
                     setMatTzAddress(DEFAULT_FIXTURES.aliceTz1);
                     setMatPublicKey(DEFAULT_FIXTURES.alicePubKey);
                     setTxState({ phase: 'idle' });
@@ -1056,6 +1113,9 @@ export function AliasInspectorModule({
                         className="input mono"
                         value={matTzAddress}
                         onChange={(e) => {
+                          pkFetchSeqRef.current++;
+                          setPkLoading(false);
+                          setPkStatus(null);
                           setMatTzAddress(e.target.value);
                           setTxState({ phase: 'idle' });
                         }}
@@ -1076,21 +1136,50 @@ export function AliasInspectorModule({
                           Public key <span className="muted">(edpk… / sppk… / p2pk…)</span>
                         </span>
                       </label>
-                      <input
-                        id={`${uid}-mat-pk`}
-                        className="input mono"
-                        value={matPublicKey}
-                        onChange={(e) => {
-                          setMatPublicKey(e.target.value);
-                          setTxState({ phase: 'idle' });
-                        }}
-                        placeholder="edpkvGfYw3LyB1UcCahKQk4rF2tvbMUk8GFiTuMjL75uGXrpvKXhjn"
-                        spellCheck={false}
-                      />
-                      <span className="field-hint">
-                        Required on v0.11 — an empty key reverts with{' '}
-                        <code>Missing public key</code>.
-                      </span>
+                      <div className="input-row">
+                        <input
+                          id={`${uid}-mat-pk`}
+                          className="input mono"
+                          value={matPublicKey}
+                          onChange={(e) => {
+                            pkFetchSeqRef.current++;
+                            setPkLoading(false);
+                            setPkStatus(null);
+                            setMatPublicKey(e.target.value);
+                            setTxState({ phase: 'idle' });
+                          }}
+                          placeholder="edpkvGfYw3LyB1UcCahKQk4rF2tvbMUk8GFiTuMjL75uGXrpvKXhjn"
+                          spellCheck={false}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ height: 36, whiteSpace: 'nowrap' }}
+                          disabled={pkLoading || !matIsImplicitTz}
+                          onClick={() => void handleFetchPublicKey()}
+                          title="Look up revealed manager_key via active Michelson RPC and Tezos L1 Mainnet"
+                        >
+                          {pkLoading ? (
+                            <Loader2 size={13} className="spin" aria-hidden="true" />
+                          ) : (
+                            <Search size={13} aria-hidden="true" />
+                          )}
+                          {pkLoading ? 'Fetching…' : 'Fetch public key'}
+                        </button>
+                      </div>
+                      {pkStatus ? (
+                        <span
+                          aria-live="polite"
+                          className={`field-hint ${pkStatus.tone === 'ok' ? 'text-ok' : 'text-warn'}`}
+                        >
+                          {pkStatus.text}
+                        </span>
+                      ) : (
+                        <span className="field-hint">
+                          Required on v0.11 — an empty key reverts with{' '}
+                          <code>Missing public key</code>.
+                        </span>
+                      )}
                     </div>
                   </div>
 
