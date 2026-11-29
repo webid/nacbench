@@ -40,12 +40,13 @@ import {
   isValidTezosXAddress,
 } from '../lib/codec';
 import {
+  buildCastMaterializeAliasCmd,
   buildOctezClientMaterializeCmd,
   buildOctezJsMaterializeSnippet,
 } from '../lib/snippets';
 import {
   connectEvmWallet,
-  discoverEip6963Providers,
+  getDiscoveredEip6963Providers,
   sendMaterializeAliasEvmTx,
   switchEvmChain,
   type Eip1193Provider,
@@ -298,6 +299,7 @@ export function AliasInspectorModule({
   const [materializeTab, setMaterializeTab] = useState<MaterializeTab>('evm_precompile');
   const [matTzAddress, setMatTzAddress] = useState<string>(DEFAULT_FIXTURES.aliceTz1);
   const [matPublicKey, setMatPublicKey] = useState<string>(DEFAULT_FIXTURES.alicePubKey);
+  const [matEvmAddress, setMatEvmAddress] = useState<string>(DEFAULT_FIXTURES.freeRoutePoolEvm);
   const [txState, setTxState] = useState<TxLifecycleState>({ phase: 'idle' });
 
   // Step 3: Block-Pinned Dual-Runtime State-Diff state
@@ -362,6 +364,9 @@ export function AliasInspectorModule({
   const matIsTz4 = isTz4Address(matTzTrimmed);
   const matIsImplicitTz = /^tz[123][1-9A-HJ-NP-Za-km-z]{33}$/.test(matTzTrimmed);
 
+  const matEvmTrimmed = matEvmAddress.trim();
+  const matEvmValid = isValidEvmAddress(matEvmTrimmed);
+
   const materializeCalldata = useMemo(() => {
     if (!matTzTrimmed || matIsTz4) return '';
     try {
@@ -371,9 +376,9 @@ export function AliasInspectorModule({
     }
   }, [matTzTrimmed, matPubTrimmed, matIsTz4]);
 
-  const octezClientCmd = useMemo(
+  const castMaterializeCmd = useMemo(
     () =>
-      buildOctezClientMaterializeCmd(
+      buildCastMaterializeAliasCmd(
         network,
         matTzTrimmed || DEFAULT_FIXTURES.aliceTz1,
         matPubTrimmed || undefined,
@@ -381,14 +386,22 @@ export function AliasInspectorModule({
     [network, matTzTrimmed, matPubTrimmed],
   );
 
+  const octezClientCmd = useMemo(
+    () =>
+      buildOctezClientMaterializeCmd(
+        network,
+        matEvmTrimmed || DEFAULT_FIXTURES.freeRoutePoolEvm,
+      ),
+    [network, matEvmTrimmed],
+  );
+
   const octezJsSnippet = useMemo(
     () =>
       buildOctezJsMaterializeSnippet(
         network,
-        matTzTrimmed || DEFAULT_FIXTURES.aliceTz1,
-        matPubTrimmed || undefined,
+        matEvmTrimmed || DEFAULT_FIXTURES.freeRoutePoolEvm,
       ),
-    [network, matTzTrimmed, matPubTrimmed],
+    [network, matEvmTrimmed],
   );
 
   const handleSendMaterializeEvm = async () => {
@@ -418,7 +431,7 @@ export function AliasInspectorModule({
 
     try {
       let provider: Eip1193Provider | null = null;
-      const discovered = discoverEip6963Providers();
+      const discovered = getDiscoveredEip6963Providers();
       if (evmWallet.providerName) {
         const matched = discovered.find((p) => p.name === evmWallet.providerName);
         if (matched) provider = matched.provider;
@@ -545,20 +558,28 @@ export function AliasInspectorModule({
   const inputRuntime: 'evm' | 'michelson' =
     identityReport?.inferredRuntime === 1 ? 'evm' : 'michelson';
   const translatedRuntime: 'evm' | 'michelson' = inputRuntime === 'evm' ? 'michelson' : 'evm';
-  const canMaterializeReported =
-    identityReport?.isMaterialized === false && /^tz[123]/.test(identityReport.input);
+  const canMaterializeReported = Boolean(
+    identityReport &&
+      ((identityReport.isMaterialized === false && /^tz[123]/.test(identityReport.input)) ||
+        (isValidEvmAddress(identityReport.input) && identityReport.homeRuntime === 1)),
+  );
 
   const canaryAddrs = loadDefaultCanaryAddresses(network.id);
   const canaryBigMapId =
     canaryAddrs.source === 'unconfigured' ? null : String(canaryAddrs.pingsBigMapId ?? 2294);
 
-  const loadIntoMaterializer = (tzAddr: string) => {
-    setMatTzAddress(tzAddr);
-    if (tzAddr === DEFAULT_FIXTURES.aliceTz1) {
-      setMatPublicKey(DEFAULT_FIXTURES.alicePubKey);
+  const loadIntoMaterializer = (addr: string) => {
+    if (isValidEvmAddress(addr)) {
+      setMatEvmAddress(addr);
+      setMaterializeTab('michelson_gateway');
+    } else {
+      setMatTzAddress(addr);
+      if (addr === DEFAULT_FIXTURES.aliceTz1) {
+        setMatPublicKey(DEFAULT_FIXTURES.alicePubKey);
+      }
+      setTxState({ phase: 'idle' });
+      setMaterializeTab('evm_precompile');
     }
-    setTxState({ phase: 'idle' });
-    setMaterializeTab('evm_precompile');
     setStep('materialize');
   };
 
@@ -886,9 +907,22 @@ export function AliasInspectorModule({
                       <div className="stack-xs" style={{ minWidth: 0, flex: '1 1 260px' }}>
                         <strong className="strong">Next: materialize this alias on-chain</strong>
                         <span className="field-hint">
-                          The EVM alias for <code className="break-all">{identityReport.input}</code>{' '}
-                          has no code yet. Step 2 pre-fills the address and builds the{' '}
-                          <code>0xbfe88b4b</code> transaction and CLI commands.
+                          {isValidEvmAddress(identityReport.input) ? (
+                            <>
+                              Deploy the Michelson <code>KT1</code> alias for{' '}
+                              <code className="break-all">{identityReport.input}</code> via the
+                              Michelson gateway <code>%materialize_alias</code> (
+                              <code>Pair &quot;ethereum&quot; (Pair &quot;0x…&quot; None)</code>).
+                            </>
+                          ) : (
+                            <>
+                              The EVM alias for{' '}
+                              <code className="break-all">{identityReport.input}</code> has no code
+                              yet. Step 2 pre-fills the address and builds the{' '}
+                              <code>0xbfe88b4b</code> transaction and <code>cast send</code> CLI
+                              command.
+                            </>
+                          )}
                         </span>
                       </div>
                       <button
@@ -945,82 +979,44 @@ export function AliasInspectorModule({
             <div className="card-header">
               <StepTitle
                 n={2}
-                title="Materialize the alias"
+                title="Materialize an alias"
                 hint={
                   <>
-                    Deploy the Horus 8.0 alias via EVM <code>0xbfe88b4b</code> (wallet) or Michelson{' '}
-                    <code>%materialize_alias</code> (CLI / SDK).
+                    Each gateway materializes aliases for the <strong>other</strong> runtime: EVM{' '}
+                    <code>0xbfe88b4b</code> for Tezos → EVM, Michelson{' '}
+                    <code>%materialize_alias</code> for EVM → Michelson.
                   </>
                 }
               />
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => {
-                  setMatTzAddress(DEFAULT_FIXTURES.aliceTz1);
-                  setMatPublicKey(DEFAULT_FIXTURES.alicePubKey);
-                  setTxState({ phase: 'idle' });
-                }}
-              >
-                Fill Alice fixture
-              </button>
+              {materializeTab === 'evm_precompile' ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    setMatTzAddress(DEFAULT_FIXTURES.aliceTz1);
+                    setMatPublicKey(DEFAULT_FIXTURES.alicePubKey);
+                    setTxState({ phase: 'idle' });
+                  }}
+                >
+                  Fill Alice fixture
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setMatEvmAddress(DEFAULT_FIXTURES.freeRoutePoolEvm)}
+                >
+                  Fill sample 0x
+                </button>
+              )}
             </div>
 
             <div className="card-body stack">
-              <div className="grid-2">
-                <div className="field">
-                  <label htmlFor={`${uid}-mat-tz`} className="field-label">
-                    <span>
-                      Tezos implicit account <span className="muted">(tz1 / tz2 / tz3)</span>
-                    </span>
-                  </label>
-                  <input
-                    id={`${uid}-mat-tz`}
-                    className="input mono"
-                    value={matTzAddress}
-                    onChange={(e) => {
-                      setMatTzAddress(e.target.value);
-                      setTxState({ phase: 'idle' });
-                    }}
-                    placeholder="tz1VSUr8wwNhLAzempoch5d6hLRiTh8Cjcjb"
-                    spellCheck={false}
-                    aria-invalid={matIsTz4}
-                  />
-                  {matIsTz4 && (
-                    <span role="alert" className="field-hint text-danger">
-                      BLS <code>tz4</code> is unsupported — cannot materialize on Tezos X.
-                    </span>
-                  )}
-                </div>
-
-                <div className="field">
-                  <label htmlFor={`${uid}-mat-pk`} className="field-label">
-                    <span>
-                      Public key <span className="muted">(edpk… / sppk… / p2pk…)</span>
-                    </span>
-                  </label>
-                  <input
-                    id={`${uid}-mat-pk`}
-                    className="input mono"
-                    value={matPublicKey}
-                    onChange={(e) => {
-                      setMatPublicKey(e.target.value);
-                      setTxState({ phase: 'idle' });
-                    }}
-                    placeholder="edpkvGfYw3LyB1UcCahKQk4rF2tvbMUk8GFiTuMjL75uGXrpvKXhjn"
-                    spellCheck={false}
-                  />
-                  <span className="field-hint">
-                    Required on v0.11 — an empty key reverts with <code>Missing public key</code>.
-                  </span>
-                </div>
-              </div>
-
               <div className="stack-sm">
-                <span className="section-label">Choose a route</span>
+                <span className="section-label">Select alias direction</span>
                 <TabList<MaterializeTab>
                   idPrefix={matPrefix}
-                  ariaLabel="Alias materialization route"
+                  ariaLabel="Alias materialization direction"
                   value={materializeTab}
                   onChange={setMaterializeTab}
                   items={[
@@ -1028,7 +1024,8 @@ export function AliasInspectorModule({
                       id: 'evm_precompile',
                       label: (
                         <>
-                          <RuntimePill runtime="evm" small /> Precompile <code>0xbfe88b4b</code>
+                          <RuntimePill runtime="michelson" small /> Tezos → EVM (
+                          <code>0xbfe88b4b</code>)
                         </>
                       ),
                     },
@@ -1036,8 +1033,8 @@ export function AliasInspectorModule({
                       id: 'michelson_gateway',
                       label: (
                         <>
-                          <RuntimePill runtime="michelson" small /> Gateway{' '}
-                          <code>%materialize_alias</code>
+                          <RuntimePill runtime="evm" small /> EVM → Michelson (
+                          <code>%materialize_alias</code>)
                         </>
                       ),
                     },
@@ -1047,6 +1044,56 @@ export function AliasInspectorModule({
 
               {materializeTab === 'evm_precompile' ? (
                 <TabPanel idPrefix={matPrefix} id="evm_precompile" className="stack">
+                  <div className="grid-2">
+                    <div className="field">
+                      <label htmlFor={`${uid}-mat-tz`} className="field-label">
+                        <span>
+                          Tezos implicit account <span className="muted">(tz1 / tz2 / tz3)</span>
+                        </span>
+                      </label>
+                      <input
+                        id={`${uid}-mat-tz`}
+                        className="input mono"
+                        value={matTzAddress}
+                        onChange={(e) => {
+                          setMatTzAddress(e.target.value);
+                          setTxState({ phase: 'idle' });
+                        }}
+                        placeholder="tz1VSUr8wwNhLAzempoch5d6hLRiTh8Cjcjb"
+                        spellCheck={false}
+                        aria-invalid={matIsTz4}
+                      />
+                      {matIsTz4 && (
+                        <span role="alert" className="field-hint text-danger">
+                          BLS <code>tz4</code> is unsupported — cannot materialize on Tezos X.
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor={`${uid}-mat-pk`} className="field-label">
+                        <span>
+                          Public key <span className="muted">(edpk… / sppk… / p2pk…)</span>
+                        </span>
+                      </label>
+                      <input
+                        id={`${uid}-mat-pk`}
+                        className="input mono"
+                        value={matPublicKey}
+                        onChange={(e) => {
+                          setMatPublicKey(e.target.value);
+                          setTxState({ phase: 'idle' });
+                        }}
+                        placeholder="edpkvGfYw3LyB1UcCahKQk4rF2tvbMUk8GFiTuMjL75uGXrpvKXhjn"
+                        spellCheck={false}
+                      />
+                      <span className="field-hint">
+                        Required on v0.11 — an empty key reverts with{' '}
+                        <code>Missing public key</code>.
+                      </span>
+                    </div>
+                  </div>
+
                   <div className="stack-sm">
                     <div className="code-head">
                       <span className="code-label">
@@ -1091,8 +1138,8 @@ export function AliasInspectorModule({
                           </span>
                         ) : (
                           <span className="field-hint">
-                            Connect an EIP-6963 / injected EVM wallet to broadcast. No wallet? Use
-                            the Michelson gateway route with <code>octez-client</code> instead.
+                            Connect an EIP-6963 / injected EVM wallet to broadcast. No browser
+                            wallet? Copy the Foundry <code>cast send</code> CLI command below.
                           </span>
                         )}
                       </div>
@@ -1173,9 +1220,73 @@ export function AliasInspectorModule({
                       </div>
                     </div>
                   )}
+
+                  <div className="stack-sm">
+                    <div className="code-head">
+                      <span className="code-label">
+                        <Terminal size={13} aria-hidden="true" /> Foundry <code>cast send</code>{' '}
+                        CLI command (no browser wallet needed)
+                      </span>
+                      <CopyButton
+                        label="Copy command"
+                        copied={copiedKey === 'cast-mat-cli'}
+                        onClick={() => void handleCopy('cast-mat-cli', castMaterializeCmd)}
+                      />
+                    </div>
+                    <pre className="code-block pre">{castMaterializeCmd}</pre>
+                  </div>
                 </TabPanel>
               ) : (
                 <TabPanel idPrefix={matPrefix} id="michelson_gateway" className="stack">
+                  <div className="field">
+                    <div className="row-between">
+                      <label htmlFor={`${uid}-mat-evm`} className="field-label">
+                        <span>
+                          EVM account or contract <span className="muted">(0x…)</span>
+                        </span>
+                      </label>
+                      {evmWallet.address && (
+                        <button
+                          type="button"
+                          className="chip"
+                          onClick={() => setMatEvmAddress(evmWallet.address!)}
+                        >
+                          <Wallet size={12} aria-hidden="true" />
+                          Use connected EVM wallet
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id={`${uid}-mat-evm`}
+                      className="input mono"
+                      value={matEvmAddress}
+                      onChange={(e) => setMatEvmAddress(e.target.value)}
+                      placeholder="0xc2e97ae6ca9aafb19ce0b8bcd1f4c50285db2377"
+                      spellCheck={false}
+                      aria-invalid={Boolean(matEvmTrimmed && !matEvmValid)}
+                    />
+                    {matEvmTrimmed && !matEvmValid && (
+                      <span role="alert" className="field-hint text-danger">
+                        Enter a valid 42-character <code>0x</code> EVM address. To materialize a
+                        Tezos <code>tz1/2/3</code> account&apos;s EVM alias, switch to the{' '}
+                        <strong>Tezos → EVM</strong> tab.
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="alert alert-info">
+                    <ShieldAlert size={14} aria-hidden="true" />
+                    <span>
+                      <strong className="strong">Why <code>&quot;ethereum&quot;</code>:</strong>{' '}
+                      Each gateway only materializes aliases for the <strong>other</strong>{' '}
+                      runtime. The Michelson gateway requires runtime{' '}
+                      <code>&quot;ethereum&quot;</code> (passing <code>&quot;evm&quot;</code> fails
+                      with <code>unknown native runtime</code>; passing{' '}
+                      <code>&quot;tezos&quot;</code> fails with{' '}
+                      <code>same-runtime native atomic call is not supported</code>).
+                    </span>
+                  </div>
+
                   <div className="stack-sm">
                     <div className="code-head">
                       <span className="code-label">
@@ -1189,7 +1300,7 @@ export function AliasInspectorModule({
                       </code>
                     </div>
                     <pre className="code-block">
-                      {`Pair "tezos" (Pair "${matTzTrimmed || DEFAULT_FIXTURES.aliceTz1}" ${matPubTrimmed ? `(Some "${matPubTrimmed}")` : 'None'})`}
+                      {`Pair "ethereum" (Pair "${matEvmTrimmed || DEFAULT_FIXTURES.freeRoutePoolEvm}" None)`}
                     </pre>
                   </div>
 

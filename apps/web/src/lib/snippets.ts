@@ -1,5 +1,5 @@
 import { selectorOf } from './codec';
-import { NULL_SOURCE_ADDRESS } from './networks';
+import { DEFAULT_FIXTURES, NULL_SOURCE_ADDRESS } from './networks';
 import type { CodecInput, CodecResult, GeneratedSnippets, NetworkConfig } from './types';
 
 function escapeSolString(value: string): string {
@@ -247,46 +247,66 @@ def main():
   return { solidity, octezJs, smartpy, cheatsheet };
 }
 
-export function buildOctezClientMaterializeCmd(
+export function buildCastMaterializeAliasCmd(
   network: NetworkConfig,
   tzAddress: string,
   publicKey?: string,
 ): string {
-  const addr = tzAddress.trim() || 'tz1VSUr8wwNhLAzempoch5d6hLRiTh8Cjcjb';
-  const pkOpt = publicKey?.trim() ? `Some "${publicKey.trim()}"` : 'None';
+  const addr = tzAddress.trim() || DEFAULT_FIXTURES.aliceTz1;
+  const pk = publicKey?.trim() || '<edpk_or_sppk_or_p2pk_public_key>';
   return [
+    `# Tezos (tz1/tz2/tz3) -> EVM (0x...) alias via EVM precompile ${network.evm.precompile} (0xbfe88b4b)`,
+    `# Requires native runtime "tezos" and the Base58Check public key (edpk/sppk/p2pk).`,
+    `cast send ${network.evm.precompile} \\`,
+    `  "materializeAlias(string,string,string)" \\`,
+    `  "tezos" \\`,
+    `  "${addr}" \\`,
+    `  "${pk}" \\`,
+    `  --rpc-url ${network.evm.rpcUrl} \\`,
+    `  --gas-limit ${network.evm.nacRecommendedGas} \\`,
+    `  --private-key "$EVM_PRIVATE_KEY"`,
+  ].join('\n');
+}
+
+export function buildOctezClientMaterializeCmd(
+  network: NetworkConfig,
+  evmAddress: string,
+): string {
+  const addr = evmAddress.trim() || DEFAULT_FIXTURES.freeRoutePoolEvm;
+  return [
+    `# EVM (0x...) -> Michelson (KT1...) alias via Michelson gateway %materialize_alias`,
+    `# Runtime MUST be "ethereum" (not "evm"; passing "tezos" fails with same-runtime error).`,
     `TEZOS_CLIENT_UNSAFE_DISABLE_DISCLAIMER=Y \\`,
     `octez-client --endpoint ${network.michelson.rpcUrl} \\`,
     `  transfer 0 from <your_alias> to ${network.michelson.evmGateway} \\`,
     `  --entrypoint materialize_alias \\`,
-    `  --arg 'Pair "tezos" (Pair "${addr}" (${pkOpt}))' \\`,
+    `  --arg 'Pair "ethereum" (Pair "${addr}" None)' \\`,
     `  --burn-cap 0.5`,
   ].join('\n');
 }
 
 export function buildOctezJsMaterializeSnippet(
   network: NetworkConfig,
-  tzAddress: string,
-  publicKey?: string,
+  evmAddress: string,
 ): string {
-  const addr = tzAddress.trim() || 'tz1VSUr8wwNhLAzempoch5d6hLRiTh8Cjcjb';
-  const pkExpr = publicKey?.trim() ? `'${publicKey.trim()}'` : 'null';
-  return `// Materialize Horus 8.0 alias via Michelson gateway %materialize_alias
+  const addr = evmAddress.trim() || DEFAULT_FIXTURES.freeRoutePoolEvm;
+  return `// EVM (0x...) -> Michelson (KT1...) alias via Michelson gateway %materialize_alias
+// Runtime MUST be 'ethereum' (not 'evm'; passing 'tezos' fails with same-runtime error).
+// To materialize a Tezos tz1/tz2/tz3 -> EVM 0x alias, call EVM precompile 0xff00...0007 (0xbfe88b4b).
 import { TezosToolkit } from '@tezos-x/octez.js';
 
 const tezos = new TezosToolkit('${network.michelson.rpcUrl}');
 const gateway = await tezos.contract.at('${network.michelson.evmGateway}');
 
-// 3-field unannotated Michelson parameter: pair string string (option string)
-// Note: tz1/tz2/tz3 Safe-CREATE2 aliases require the Base58 public key (edpk/sppk/p2pk).
+// 3-field unannotated Michelson parameter: pair string (pair string (option string))
 const op = await gateway.methodsObject
   .materialize_alias({
-    0: 'tezos',
+    0: 'ethereum',
     1: '${addr}',
-    2: ${pkExpr},
+    2: null,
   })
   .send();
 
 await op.confirmation(1);
-console.log('Materialized alias op:', op.hash);`;
+console.log('Materialized Michelson alias op:', op.hash);`;
 }

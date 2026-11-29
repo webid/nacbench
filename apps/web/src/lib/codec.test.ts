@@ -14,7 +14,12 @@ import {
   selectorOf,
 } from './codec';
 import { DEFAULT_FIXTURES, NETWORKS } from './networks';
-import { buildOctezJsMaterializeSnippet, generateGuardrailedSnippets } from './snippets';
+import {
+  buildCastMaterializeAliasCmd,
+  buildOctezClientMaterializeCmd,
+  buildOctezJsMaterializeSnippet,
+  generateGuardrailedSnippets,
+} from './snippets';
 import type { CodecInput } from './types';
 
 function makeBaseInput(overrides: Partial<CodecInput> = {}): CodecInput {
@@ -327,16 +332,37 @@ describe('snippets — direction-accurate octez.js / EVM snippets & v25 methodsO
     expect(staticSnip.octezJs).toContain(staticRes.gatewayCalldataHex.slice(2));
   });
 
-  it('uses modern methodsObject.materialize_alias with numeric positional fields in octez.js v25', () => {
-    const snippet = buildOctezJsMaterializeSnippet(
-      NETWORKS.previewnet,
+  it('generates direction-accurate %materialize_alias ("ethereum" + 0x + None/null) and cast send ("tezos" + tz + pubkey) snippets', () => {
+    const net = NETWORKS.previewnet;
+    const evmAddr = DEFAULT_FIXTURES.freeRoutePoolEvm;
+
+    const octezJs = buildOctezJsMaterializeSnippet(net, evmAddr);
+    expect(octezJs).toContain('gateway.methodsObject');
+    expect(octezJs).toContain(".materialize_alias({\n    0: 'ethereum',");
+    expect(octezJs).toContain(`1: '${evmAddr}'`);
+    expect(octezJs).toContain('2: null,');
+    expect(octezJs).not.toContain('gateway.methods.');
+    expect(octezJs).not.toContain("0: 'tezos'");
+    expect(octezJs).not.toContain("0: 'evm'");
+
+    const octezCli = buildOctezClientMaterializeCmd(net, evmAddr);
+    expect(octezCli).toContain(`to ${net.michelson.evmGateway}`);
+    expect(octezCli).toContain('--entrypoint materialize_alias');
+    expect(octezCli).toContain(`--arg 'Pair "ethereum" (Pair "${evmAddr}" None)'`);
+    expect(octezCli).not.toContain('Pair "tezos"');
+    expect(octezCli).not.toContain('Pair "evm"');
+
+    const castCmd = buildCastMaterializeAliasCmd(
+      net,
       DEFAULT_FIXTURES.aliceTz1,
       DEFAULT_FIXTURES.alicePubKey,
     );
-    expect(snippet).toContain('gateway.methodsObject');
-    expect(snippet).toContain(".materialize_alias({\n    0: 'tezos',");
-    expect(snippet).toContain(`1: '${DEFAULT_FIXTURES.aliceTz1}'`);
-    expect(snippet).toContain(`2: '${DEFAULT_FIXTURES.alicePubKey}'`);
-    expect(snippet).not.toContain('gateway.methods.');
+    expect(castCmd).toContain(`cast send ${net.evm.precompile}`);
+    expect(castCmd).toContain('"materializeAlias(string,string,string)"');
+    expect(castCmd).toContain('"tezos"');
+    expect(castCmd).toContain(`"${DEFAULT_FIXTURES.aliceTz1}"`);
+    expect(castCmd).toContain(`"${DEFAULT_FIXTURES.alicePubKey}"`);
+    expect(castCmd).toContain(`--rpc-url ${net.evm.rpcUrl}`);
+    expect(castCmd).toContain('--private-key "$EVM_PRIVATE_KEY"');
   });
 });
