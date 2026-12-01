@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Camera,
   Check,
@@ -9,6 +10,7 @@ import {
   GitCompare,
   Layers,
   Loader2,
+  RefreshCw,
   Repeat,
   Search,
   Send,
@@ -31,6 +33,7 @@ import {
   captureBlockPinnedSnapshot,
   diffSnapshots,
   fetchTezosManagerKey,
+  fetchTezosMichelsonBalance,
   inspectCrossRuntimeIdentity,
 } from '../lib/rpc';
 import {
@@ -320,6 +323,14 @@ export function AliasInspectorModule({
   const pkFetchSeqRef = useRef(0);
   const [txState, setTxState] = useState<TxLifecycleState>({ phase: 'idle' });
   const [michTxState, setMichTxState] = useState<MichelsonTxLifecycleState>({ phase: 'idle' });
+  const [tezosBalLoading, setTezosBalLoading] = useState<boolean>(false);
+  const [tezosBalance, setTezosBalance] = useState<{
+    ok: boolean;
+    mutez?: string;
+    xtz?: string;
+    error?: string;
+  } | null>(null);
+  const tezosBalSeqRef = useRef(0);
 
   // Step 3: Block-Pinned Dual-Runtime State-Diff state
   const [diffEvmAddr, setDiffEvmAddr] = useState<string>(DEFAULT_FIXTURES.freeRoutePoolEvm);
@@ -651,6 +662,32 @@ export function AliasInspectorModule({
     }
     setStep('materialize');
   };
+
+  const refreshTezosBalance = useCallback(async () => {
+    const addr = tezosWallet.address?.trim();
+    if (!addr) {
+      setTezosBalance(null);
+      return;
+    }
+    const seq = ++tezosBalSeqRef.current;
+    setTezosBalLoading(true);
+    try {
+      const res = await fetchTezosMichelsonBalance(network, addr);
+      if (seq === tezosBalSeqRef.current) {
+        setTezosBalance(res);
+      }
+    } finally {
+      if (seq === tezosBalSeqRef.current) {
+        setTezosBalLoading(false);
+      }
+    }
+  }, [network, tezosWallet.address]);
+
+  useEffect(() => {
+    if (step === 'materialize' && materializeTab === 'michelson_gateway' && tezosWallet.address) {
+      void refreshTezosBalance();
+    }
+  }, [step, materializeTab, tezosWallet.address, refreshTezosBalance]);
 
   const handleSendMaterializeMichelson = async () => {
     if (!matEvmValid) {
@@ -1502,10 +1539,36 @@ export function AliasInspectorModule({
                           <WalletNeedPill need="required" />
                         </span>
                         {tezosWallet.address ? (
-                          <span className="field-hint break-all">
-                            From <code>{tezosWallet.address}</code> (
-                            {tezosWallet.label ?? 'Tezos wallet'}) →{' '}
-                            <code>{network.michelson.evmGateway}</code>
+                          <span className="field-hint break-all row" style={{ gap: 6 }}>
+                            <span>
+                              From <code>{tezosWallet.address}</code> (
+                              {tezosWallet.label ?? 'Tezos wallet'}) →{' '}
+                              <code>{network.michelson.evmGateway}</code>
+                              {tezosBalance?.ok && tezosBalance.xtz !== undefined && (
+                                <span
+                                  className={
+                                    tezosBalance.mutez === '0' ? 'text-warn strong' : 'strong'
+                                  }
+                                >
+                                  {' '}
+                                  · {tezosBalance.xtz} XTZ on {network.label}
+                                </span>
+                              )}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-icon btn-ghost"
+                              onClick={() => void refreshTezosBalance()}
+                              disabled={tezosBalLoading}
+                              title={`Refresh ${network.label} Michelson balance`}
+                              aria-label={`Refresh ${network.label} Michelson balance`}
+                            >
+                              <RefreshCw
+                                size={12}
+                                className={tezosBalLoading ? 'spin' : undefined}
+                                aria-hidden="true"
+                              />
+                            </button>
                           </span>
                         ) : (
                           <span className="field-hint">
@@ -1552,6 +1615,49 @@ export function AliasInspectorModule({
                       />
                     )}
                   </div>
+
+                  {tezosWallet.address && tezosBalance?.ok && tezosBalance.mutez === '0' && (
+                    <div role="status" className="alert alert-warn">
+                      <AlertTriangle size={14} aria-hidden="true" />
+                      <span>
+                        <strong className="strong">0 XTZ on {network.label}:</strong> Tezos L1
+                        balances are separate from {network.label} Michelson balances. Fund{' '}
+                        <code className="break-all">{tezosWallet.address}</code> on{' '}
+                        {network.label} before sending{' '}
+                        {network.id === 'previewnet' ? (
+                          <>
+                            via the{' '}
+                            <a
+                              href="https://faucet.previewnet.tezosx.nomadic-labs.com"
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              Previewnet Faucet <ExternalLink size={11} aria-hidden="true" />
+                            </a>
+                            .
+                          </>
+                        ) : (
+                          'via bridge or transfer from a funded account on this network.'
+                        )}
+                      </span>
+                    </div>
+                  )}
+
+                  {tezosWallet.address && (
+                    <div className="row-between xsmall muted" style={{ gap: 8 }}>
+                      <span className="break-all">
+                        <strong className="strong">Custom RPC tip:</strong> In Temple / Beacon
+                        wallet, switch active network to{' '}
+                        <code>{network.michelson.rpcUrl}</code> so simulation targets{' '}
+                        {network.label} instead of Tezos L1 Mainnet.
+                      </span>
+                      <CopyButton
+                        label="Copy RPC"
+                        copied={copiedKey === 'mich-rpc-url'}
+                        onClick={() => void handleCopy('mich-rpc-url', network.michelson.rpcUrl)}
+                      />
+                    </div>
+                  )}
 
                   {michTxState.phase === 'submitted' && michTxState.opHash && (
                     <div aria-live="polite" className="alert alert-ok" style={{ alignItems: 'center' }}>

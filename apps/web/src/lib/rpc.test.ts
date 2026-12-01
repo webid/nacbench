@@ -7,6 +7,7 @@ import {
   diffSnapshots,
   fetchGatewayHealth,
   fetchTezosManagerKey,
+  fetchTezosMichelsonBalance,
   inspectCrossRuntimeIdentity,
   runMichelsonScriptView,
 } from './rpc';
@@ -341,5 +342,34 @@ describe('rpc — gateway health, identity inspection, and block-pinned state di
       _note: 'Enshrined EVM Gateway has no Michelson storage (/storage returns 404 by design)',
     });
     expect(requestedUrls.some((u) => u.endsWith('/storage'))).toBe(false);
+  });
+
+  it('fetches live Tezos Michelson balance and formats 0 and fractional mutez cleanly as XTZ', async () => {
+    const net = NETWORKS.previewnet;
+    let nextBalance = '0';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        expect(url).toBe(
+          `${net.michelson.rpcUrl}/chains/main/blocks/head/context/contracts/${DEFAULT_FIXTURES.aliceTz1}/balance`,
+        );
+        return jsonResponse(nextBalance);
+      }),
+    );
+
+    const zero = await fetchTezosMichelsonBalance(net, DEFAULT_FIXTURES.aliceTz1);
+    expect(zero).toEqual({ ok: true, mutez: '0', xtz: '0' });
+
+    nextBalance = '1250000';
+    const fractional = await fetchTezosMichelsonBalance(net, DEFAULT_FIXTURES.aliceTz1);
+    expect(fractional).toEqual({ ok: true, mutez: '1250000', xtz: '1.25' });
+
+    nextBalance = '2000000';
+    const whole = await fetchTezosMichelsonBalance(net, DEFAULT_FIXTURES.aliceTz1);
+    expect(whole).toEqual({ ok: true, mutez: '2000000', xtz: '2' });
+
+    const invalid = await fetchTezosMichelsonBalance(net, '0xinvalid');
+    expect(invalid.ok).toBe(false);
   });
 });

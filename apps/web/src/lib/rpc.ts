@@ -570,3 +570,40 @@ export async function fetchTezosManagerKey(
       'Public key is not revealed on this network or Tezos L1 Mainnet yet. Run `octez-client show address <alias>` or copy it from your wallet.',
   };
 }
+
+function formatMutezToXtz(mutezStr: string): string {
+  const cleaned = mutezStr.trim();
+  if (!/^\d+$/.test(cleaned)) return '0';
+  const raw = BigInt(cleaned);
+  if (raw === 0n) return '0';
+  const whole = raw / 1_000_000n;
+  const frac = (raw % 1_000_000n)
+    .toString()
+    .padStart(6, '0')
+    .replace(/0+$/, '');
+  return frac ? `${whole.toString()}.${frac}` : whole.toString();
+}
+
+export async function fetchTezosMichelsonBalance(
+  network: NetworkConfig,
+  tzAddress: string,
+): Promise<{ ok: boolean; mutez?: string; xtz?: string; error?: string }> {
+  const addr = tzAddress.trim();
+  if (!isValidTezosXAddress(addr)) {
+    return { ok: false, error: `Invalid Tezos address: '${tzAddress}'` };
+  }
+  const res = await michelsonGet<string | number>(
+    network.michelson.rpcUrl,
+    `/chains/main/blocks/head/context/contracts/${addr}/balance`,
+    8_000,
+  );
+  if (!res.ok || res.result === undefined || res.result === null) {
+    return { ok: false, error: res.error ?? 'Failed to fetch Michelson balance' };
+  }
+  const mutez = String(res.result).trim();
+  return {
+    ok: true,
+    mutez,
+    xtz: formatMutezToXtz(mutez),
+  };
+}
