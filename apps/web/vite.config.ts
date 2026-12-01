@@ -24,13 +24,19 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (
+            id.includes('node_modules/buffer/') ||
+            id.includes('node_modules/base64-js/') ||
+            id.includes('node_modules/ieee754/')
+          ) {
+            return 'buffer-polyfill';
+          }
+          if (
             id.includes('@tezos-x/') ||
             id.includes('@walletconnect/') ||
             id.includes('libsodium') ||
             id.includes('crypto-browserify') ||
             id.includes('readable-stream') ||
-            id.includes('hash-base') ||
-            id.includes('node_modules/buffer/')
+            id.includes('hash-base')
           ) {
             return 'tezos-wallet-sdk';
           }

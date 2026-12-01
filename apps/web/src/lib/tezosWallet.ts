@@ -125,11 +125,60 @@ export function resolveTezosBeaconNetwork(
   };
 }
 
-async function ensureBrowserPolyfills(): Promise<void> {
-  const g = globalThis as unknown as { Buffer?: unknown; global?: unknown };
+export interface BrowserProcessShim {
+  env: Record<string, string | undefined>;
+  version: string;
+  versions: Record<string, string>;
+  browser: boolean;
+  platform: string;
+  argv: string[];
+  nextTick: (cb: (...args: unknown[]) => void, ...args: unknown[]) => void;
+  cwd: () => string;
+  emitWarning: () => void;
+}
+
+export async function ensureBrowserPolyfills(
+  target: Record<string, unknown> = globalThis as unknown as Record<string, unknown>,
+): Promise<void> {
+  const g = target as {
+    Buffer?: unknown;
+    global?: unknown;
+    process?: Partial<BrowserProcessShim>;
+  };
+
   if (!g.global) {
-    g.global = globalThis;
+    g.global = target;
   }
+
+  const nextTick = (cb: (...args: unknown[]) => void, ...args: unknown[]) => {
+    if (typeof queueMicrotask === 'function') {
+      queueMicrotask(() => cb(...args));
+    } else {
+      void Promise.resolve().then(() => cb(...args));
+    }
+  };
+
+  if (!g.process) {
+    g.process = {
+      env: {},
+      version: 'v20.0.0',
+      versions: {},
+      browser: true,
+      platform: 'browser',
+      argv: [],
+      nextTick,
+      cwd: () => '/',
+      emitWarning: () => {},
+    };
+  } else {
+    if (!g.process.env) g.process.env = {};
+    if (typeof g.process.version !== 'string') g.process.version = 'v20.0.0';
+    if (!g.process.versions) g.process.versions = {};
+    if (g.process.browser === undefined) g.process.browser = true;
+    if (typeof g.process.nextTick !== 'function') g.process.nextTick = nextTick;
+    if (typeof g.process.cwd !== 'function') g.process.cwd = () => '/';
+  }
+
   if (!g.Buffer) {
     const bufferMod = await import('buffer');
     g.Buffer = bufferMod.Buffer;

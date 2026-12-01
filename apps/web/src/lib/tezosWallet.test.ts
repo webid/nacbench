@@ -5,6 +5,7 @@ import {
   clearTezosWalletSessionFlag,
   connectTezosWallet,
   disconnectTezosWallet,
+  ensureBrowserPolyfills,
   hasTezosWalletSessionFlag,
   resetTezosWalletCacheForTests,
   resolveTezosBeaconNetwork,
@@ -244,5 +245,35 @@ describe('tezosWallet — network mapping, lazy restore, disconnect, and %materi
         2: null,
       },
     ]);
+  });
+
+  it('installs global, process (env/version/nextTick/cwd), and Buffer polyfills before SDK load', async () => {
+    const fakeBrowserGlobal: Record<string, unknown> = {};
+
+    await ensureBrowserPolyfills(fakeBrowserGlobal);
+
+    expect(fakeBrowserGlobal.global).toBe(fakeBrowserGlobal);
+    expect(fakeBrowserGlobal.Buffer).toBeDefined();
+    const buf = (fakeBrowserGlobal.Buffer as typeof Buffer).from('tezosx', 'utf8');
+    expect(buf.toString('utf8')).toBe('tezosx');
+
+    const proc = fakeBrowserGlobal.process as {
+      env: Record<string, unknown>;
+      version: string;
+      versions: Record<string, unknown>;
+      browser: boolean;
+      nextTick: (cb: (val: string) => void, val: string) => void;
+      cwd: () => string;
+    };
+    expect(proc.env).toEqual({});
+    expect(proc.version).toBe('v20.0.0');
+    expect(proc.versions).toEqual({});
+    expect(proc.browser).toBe(true);
+    expect(proc.cwd()).toBe('/');
+
+    const ticked = await new Promise<string>((resolve) => {
+      proc.nextTick((v) => resolve(v), 'ok');
+    });
+    expect(ticked).toBe('ok');
   });
 });
