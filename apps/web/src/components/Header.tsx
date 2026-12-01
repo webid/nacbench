@@ -8,6 +8,7 @@ import {
   LogOut,
   Moon,
   RefreshCw,
+  RotateCcw,
   Sun,
   Wallet,
   XCircle,
@@ -40,6 +41,7 @@ interface HeaderProps {
   onSwitchChain: () => Promise<void>;
   onConnectTezos: () => Promise<void>;
   onDisconnectTezos: () => Promise<void>;
+  onResetTezos: () => Promise<void>;
 }
 
 /** Collapse raw HTML / whitespace from upstream RPC error bodies into one readable line. */
@@ -342,11 +344,13 @@ function TezosWalletMenu({
   tezosWallet,
   tezosWalletBusy,
   onDisconnectTezos,
+  onResetTezos,
 }: {
   network: NetworkConfig;
   tezosWallet: TezosWalletState;
   tezosWalletBusy: boolean;
   onDisconnectTezos: () => Promise<void>;
+  onResetTezos: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
   const [copiedKey, setCopiedKey] = useState<'addr' | 'pk' | null>(null);
@@ -448,18 +452,33 @@ function TezosWalletMenu({
 
           <div className="divider" />
 
-          <button
-            type="button"
-            className="btn btn-sm btn-danger btn-block"
-            disabled={tezosWalletBusy}
-            onClick={() => {
-              setOpen(false);
-              void onDisconnectTezos();
-            }}
-          >
-            <LogOut size={13} aria-hidden="true" />
-            Disconnect
-          </button>
+          <div className="stack-xs">
+            <button
+              type="button"
+              className="btn btn-sm btn-danger btn-block"
+              disabled={tezosWalletBusy}
+              onClick={() => {
+                setOpen(false);
+                void onDisconnectTezos();
+              }}
+            >
+              <LogOut size={13} aria-hidden="true" />
+              Disconnect
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost btn-block"
+              disabled={tezosWalletBusy}
+              title="Clear cached Beacon / WalletConnect pairing and peers if stuck"
+              onClick={() => {
+                setOpen(false);
+                void onResetTezos();
+              }}
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+              Reset wallet connection
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -484,7 +503,15 @@ export function Header({
   onSwitchChain,
   onConnectTezos,
   onDisconnectTezos,
+  onResetTezos,
 }: HeaderProps) {
+  const [resetDone, setResetDone] = useState(false);
+
+  const handleQuickReset = async () => {
+    await onResetTezos();
+    setResetDone(true);
+    window.setTimeout(() => setResetDone(false), 1800);
+  };
   const wrongChain =
     evmWallet.address !== null &&
     evmWallet.chainId !== null &&
@@ -577,19 +604,36 @@ export function Header({
                 tezosWallet={tezosWallet}
                 tezosWalletBusy={tezosWalletBusy}
                 onDisconnectTezos={onDisconnectTezos}
+                onResetTezos={onResetTezos}
               />
             ) : (
-              <button
-                type="button"
-                className="btn btn-sm"
-                style={{ height: 32 }}
-                onClick={() => void onConnectTezos()}
-                disabled={tezosWalletBusy}
-                title="Connect Tezos wallet via octez.connect (Temple, Kukai, Umami)"
-              >
-                <Wallet size={13} aria-hidden="true" />
-                {tezosWalletBusy ? 'Connecting…' : 'Tezos wallet'}
-              </button>
+              <div className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ height: 32 }}
+                  onClick={() => void onConnectTezos()}
+                  disabled={tezosWalletBusy}
+                  title="Connect Tezos wallet via octez.connect (Temple, Kukai, Umami)"
+                >
+                  <Wallet size={13} aria-hidden="true" />
+                  {tezosWalletBusy ? 'Connecting…' : 'Tezos wallet'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm theme-toggle"
+                  onClick={() => void handleQuickReset()}
+                  disabled={tezosWalletBusy}
+                  aria-label="Reset wallet connection"
+                  title="Reset wallet connection (clear cached Beacon / WalletConnect pairing)"
+                >
+                  {resetDone ? (
+                    <Check size={14} className="text-ok" aria-hidden="true" />
+                  ) : (
+                    <RotateCcw size={13} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
             )}
             <button
               type="button"
@@ -610,9 +654,20 @@ export function Header({
         {(walletError || health?.error) && (
           <div className="header-alerts stack-sm">
             {walletError && (
-              <div className="alert alert-danger" role="alert">
-                <XCircle size={14} aria-hidden="true" />
-                <span>{walletError}</span>
+              <div className="alert alert-danger row-between" role="alert">
+                <span className="row" style={{ gap: 6, flex: 1 }}>
+                  <XCircle size={14} aria-hidden="true" />
+                  <span>{walletError}</span>
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void handleQuickReset()}
+                  disabled={tezosWalletBusy}
+                >
+                  <RotateCcw size={12} aria-hidden="true" />
+                  Reset wallet connection
+                </button>
               </div>
             )}
             {health?.error && (

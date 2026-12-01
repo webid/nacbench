@@ -22,12 +22,17 @@ import type {
   TezosWalletState,
 } from './lib/types';
 import {
+  BEACON_ACTIVE_ACCOUNT_KEY,
+  TEZOS_WALLET_STORAGE_KEY,
   connectTezosWallet,
   disconnectTezosWallet,
-  hasTezosWalletSessionFlag,
+  hasStoredTezosSession,
+  onTezosActiveAccount,
+  resetTezosWalletConnection,
   restoreTezosWalletSession,
 } from './lib/tezosWallet';
 import {
+  WALLET_STORAGE_KEY,
   clearWalletPreference,
   connectEvmWallet,
   getDiscoveredEip6963Providers,
@@ -349,12 +354,16 @@ export default function App() {
     }
   }, [network]);
 
-  // Silently restore Tezos wallet ONLY if the user previously connected (zero lazy SDK fetch on fresh visits)
+  // Subscribe to BeaconEvent.ACTIVE_ACCOUNT_SET updates
+  useEffect(() => onTezosActiveAccount(setTezosWallet), []);
+
+  // Silently restore Tezos wallet ONLY if a prior session flag or beacon:active-account exists
+  // (zero lazy SDK fetch on fresh visits)
   useEffect(() => {
-    if (!hasTezosWalletSessionFlag()) return;
+    if (!hasStoredTezosSession()) return;
     let cancelled = false;
     void restoreTezosWalletSession(network).then((restored) => {
-      if (!cancelled && restored && hasTezosWalletSessionFlag()) {
+      if (!cancelled && restored && hasStoredTezosSession()) {
         setTezosWallet(restored);
       }
     });
@@ -362,6 +371,51 @@ export default function App() {
       cancelled = true;
     };
   }, [network]);
+
+  // Multi-tab wallet sync (EVM + Tezos connect, disconnect, and reset across open tabs)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === WALLET_STORAGE_KEY) {
+        if (!loadWalletPreference()) {
+          walletUnsubRef.current?.();
+          walletUnsubRef.current = null;
+          activeProviderRef.current = null;
+          setEvmWallet((prev) => ({
+            ...prev,
+            address: null,
+            chainId: null,
+            providerName: null,
+          }));
+        } else if (!activeProviderRef.current) {
+          void restoreEvmWalletSession().then((restored) => {
+            if (restored && loadWalletPreference()) {
+              bindConnectedWallet(restored);
+            }
+          });
+        }
+      }
+
+      if (
+        event.key === null ||
+        event.key === TEZOS_WALLET_STORAGE_KEY ||
+        event.key === BEACON_ACTIVE_ACCOUNT_KEY
+      ) {
+        if (!hasStoredTezosSession()) {
+          setTezosWallet({ address: null, publicKey: null, label: null });
+        } else {
+          void restoreTezosWalletSession(network).then((restored) => {
+            if (restored && hasStoredTezosSession()) {
+              setTezosWallet(restored);
+            }
+          });
+        }
+      }
+    };
+
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [network, bindConnectedWallet]);
 
   const handleConnectTezos = useCallback(async () => {
     setTezosWalletBusy(true);
@@ -381,6 +435,19 @@ export default function App() {
     setWalletError(null);
     try {
       await disconnectTezosWallet();
+      setTezosWallet({ address: null, publicKey: null, label: null });
+    } catch (err) {
+      setWalletError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTezosWalletBusy(false);
+    }
+  }, []);
+
+  const handleResetTezos = useCallback(async () => {
+    setTezosWalletBusy(true);
+    setWalletError(null);
+    try {
+      await resetTezosWalletConnection();
       setTezosWallet({ address: null, publicKey: null, label: null });
     } catch (err) {
       setWalletError(err instanceof Error ? err.message : String(err));
@@ -428,6 +495,7 @@ export default function App() {
         onSwitchChain={handleSwitchChain}
         onConnectTezos={handleConnectTezos}
         onDisconnectTezos={handleDisconnectTezos}
+        onResetTezos={handleResetTezos}
       />
 
       <main className="main-content" id="main">

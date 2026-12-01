@@ -2,6 +2,16 @@ import { isValidEvmAddress } from './codec';
 import type { NetworkConfig, TezosWalletState } from './types';
 
 export const TEZOS_WALLET_STORAGE_KEY = 'nacbench:tezosWalletConnected';
+export const BEACON_ACTIVE_ACCOUNT_KEY = 'beacon:active-account';
+
+const STALE_STORAGE_PREFIXES = [
+  'beacon:',
+  'wc@2:',
+  'walletconnect',
+  'wcm_',
+  'octez',
+  'nacbench:tezoswallet',
+];
 
 export interface TezosBeaconNetworkConfig {
   type: string;
@@ -9,15 +19,22 @@ export interface TezosBeaconNetworkConfig {
   rpcUrl: string;
 }
 
-interface TezosActiveAccount {
+export interface TezosActiveAccount {
   address?: string;
   publicKey?: string;
   walletKey?: string;
 }
 
-interface BeaconWalletLike {
+export interface BeaconWalletLike {
   client: {
     getActiveAccount: () => Promise<TezosActiveAccount | undefined>;
+    subscribeToEvent?: (
+      event: string,
+      callback: (account?: TezosActiveAccount) => void,
+    ) => Promise<void> | void;
+    removeAllPeers?: (sendDisconnectToPeers?: boolean) => Promise<void>;
+    destroy?: () => Promise<void>;
+    updateMetricsStorage?: (payload: unknown) => Promise<void>;
   };
   requestPermissions: () => Promise<void>;
   getPKH: () => Promise<string>;
@@ -44,19 +61,25 @@ interface TezosToolkitLike {
   };
 }
 
-interface LoadedTezosSdk {
+export interface LoadedTezosSdk {
   TezosToolkit: new (rpcUrl: string) => TezosToolkitLike;
   BeaconWallet: new (options: {
     name: string;
     iconUrl?: string;
     network?: TezosBeaconNetworkConfig;
+    enableMetrics?: boolean;
   }) => BeaconWalletLike;
   NetworkType?: Record<string, string>;
+  BeaconEvent?: Record<string, string>;
 }
+
+export type TezosAccountListener = (wallet: TezosWalletState) => void;
 
 let cachedWallet: BeaconWalletLike | null = null;
 let cachedNetworkKey: string | null = null;
+let subscribedClient: BeaconWalletLike['client'] | null = null;
 let sdkLoaderOverride: (() => Promise<LoadedTezosSdk>) | null = null;
+const activeAccountListeners = new Set<TezosAccountListener>();
 
 function safeGetLocalStorage(): Storage | null {
   try {
@@ -69,11 +92,41 @@ function safeGetLocalStorage(): Storage | null {
   return null;
 }
 
+function safeGetSessionStorage(): Storage | null {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return window.sessionStorage;
+    }
+  } catch {
+    // ignore restricted storage contexts
+  }
+  return null;
+}
+
 export function hasTezosWalletSessionFlag(): boolean {
   const storage = safeGetLocalStorage();
   if (!storage) return false;
   try {
     return storage.getItem(TEZOS_WALLET_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when either our explicit session flag OR an existing `beacon:active-account`
+ * entry is stored in localStorage. Keeps fresh visits at 0 lazy SDK downloads while
+ * still honoring multi-tab / reload Beacon persistence.
+ */
+export function hasStoredTezosSession(): boolean {
+  if (hasTezosWalletSessionFlag()) return true;
+  const storage = safeGetLocalStorage();
+  if (!storage) return false;
+  try {
+    const raw = storage.getItem(BEACON_ACTIVE_ACCOUNT_KEY);
+    if (!raw) return false;
+    const trimmed = raw.trim();
+    return trimmed.length > 0 && trimmed !== 'undefined' && trimmed !== 'null' && trimmed !== '""';
   } catch {
     return false;
   }
@@ -97,6 +150,45 @@ export function clearTezosWalletSessionFlag(): void {
   } catch {
     // ignore restricted storage contexts
   }
+}
+
+function formatWalletLabel(walletKey?: string): string {
+  if (!walletKey) return 'Tezos Wallet';
+  const cleaned = walletKey.trim();
+  if (!cleaned) return 'Tezos Wallet';
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+function toWalletState(account?: TezosActiveAccount): TezosWalletState {
+  if (!account?.address) {
+    return { address: null, publicKey: null, label: null };
+  }
+  return {
+    address: account.address,
+    publicKey: account.publicKey ?? null,
+    label: formatWalletLabel(account.walletKey),
+  };
+}
+
+function notifyActiveAccount(account?: TezosActiveAccount): void {
+  const next = toWalletState(account);
+  if (next.address) {
+    setTezosWalletSessionFlag();
+  }
+  for (const listener of Array.from(activeAccountListeners)) {
+    listener(next);
+  }
+}
+
+/**
+ * Subscribe to `BeaconEvent.ACTIVE_ACCOUNT_SET` updates (wallet connects, account switches,
+ * wallet-initiated disconnects, and cross-tab resets).
+ */
+export function onTezosActiveAccount(listener: TezosAccountListener): () => void {
+  activeAccountListeners.add(listener);
+  return () => {
+    activeAccountListeners.delete(listener);
+  };
 }
 
 /**
@@ -194,13 +286,37 @@ async function loadTezosSdk(): Promise<LoadedTezosSdk> {
     import('@tezos-x/octez.js'),
     import('@tezos-x/octez.js-dapp-wallet'),
   ]);
-  const networkTypeEnum = (walletMod as unknown as { NetworkType?: Record<string, string> })
-    .NetworkType;
+  const walletAny = walletMod as unknown as {
+    NetworkType?: Record<string, string>;
+    BeaconEvent?: Record<string, string>;
+  };
   return {
     TezosToolkit: octezMod.TezosToolkit as unknown as LoadedTezosSdk['TezosToolkit'],
     BeaconWallet: walletMod.BeaconWallet as unknown as LoadedTezosSdk['BeaconWallet'],
-    NetworkType: networkTypeEnum,
+    NetworkType: walletAny.NetworkType,
+    BeaconEvent: walletAny.BeaconEvent,
   };
+}
+
+function attachClientSafeguards(wallet: BeaconWalletLike, sdk: LoadedTezosSdk): void {
+  const client = wallet.client;
+  if (!client) return;
+
+  // Silence octez.connect-dapp's internal IndexedDB metrics queue bug ("metrics not found")
+  // when telemetry is explicitly disabled via enableMetrics: false.
+  if (typeof client.updateMetricsStorage === 'function') {
+    client.updateMetricsStorage = () => Promise.resolve();
+  }
+
+  // Subscribe synchronously BEFORE DAppClient's constructor microtask emits setActiveAccount()
+  // and strictly BEFORE requestPermissions(), preventing ACTIVE_ACCOUNT_SET warnings.
+  if (subscribedClient !== client && typeof client.subscribeToEvent === 'function') {
+    subscribedClient = client;
+    const activeAccountEvent = sdk.BeaconEvent?.ACTIVE_ACCOUNT_SET ?? 'ACTIVE_ACCOUNT_SET';
+    void client.subscribeToEvent(activeAccountEvent, (account?: TezosActiveAccount) => {
+      notifyActiveAccount(account);
+    });
+  }
 }
 
 async function getOrCreateBeaconWallet(
@@ -214,17 +330,12 @@ async function getOrCreateBeaconWallet(
       name: 'NACBench',
       iconUrl: 'https://nacbench.thetezos.com/favicon.svg',
       network: beaconNetwork,
+      enableMetrics: false,
     });
     cachedNetworkKey = netKey;
+    attachClientSafeguards(cachedWallet, sdk);
   }
   return { wallet: cachedWallet, sdk };
-}
-
-function formatWalletLabel(walletKey?: string): string {
-  if (!walletKey) return 'Tezos Wallet';
-  const cleaned = walletKey.trim();
-  if (!cleaned) return 'Tezos Wallet';
-  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
 }
 
 /**
@@ -261,12 +372,12 @@ export async function connectTezosWallet(network: NetworkConfig): Promise<TezosW
 
 /**
  * Silently restore an existing Tezos wallet session on reload.
- * Returns `null` immediately without downloading the SDK if the user has not connected before.
+ * Returns `null` immediately without downloading the SDK if no prior session is stored.
  */
 export async function restoreTezosWalletSession(
   network: NetworkConfig,
 ): Promise<TezosWalletState | null> {
-  if (!hasTezosWalletSessionFlag()) {
+  if (!hasStoredTezosSession()) {
     return null;
   }
 
@@ -277,11 +388,8 @@ export async function restoreTezosWalletSession(
       clearTezosWalletSessionFlag();
       return null;
     }
-    return {
-      address: active.address,
-      publicKey: active.publicKey ?? null,
-      label: formatWalletLabel(active.walletKey),
-    };
+    setTezosWalletSessionFlag();
+    return toWalletState(active);
   } catch {
     return null;
   }
@@ -295,6 +403,7 @@ export async function disconnectTezosWallet(): Promise<void> {
   const wallet = cachedWallet;
   cachedWallet = null;
   cachedNetworkKey = null;
+  subscribedClient = null;
   if (wallet) {
     try {
       await wallet.clearActiveAccount();
@@ -302,6 +411,103 @@ export async function disconnectTezosWallet(): Promise<void> {
       // ignore disconnect transport cleanup errors
     }
   }
+  notifyActiveAccount(undefined);
+}
+
+function isStaleWalletStorageKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  return STALE_STORAGE_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
+function purgeStorage(storage: Storage | null): number {
+  if (!storage) return 0;
+  let removed = 0;
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (k && isStaleWalletStorageKey(k)) {
+        keys.push(k);
+      }
+    }
+    for (const k of keys) {
+      storage.removeItem(k);
+      removed++;
+    }
+  } catch {
+    // ignore storage access errors in restricted contexts
+  }
+  return removed;
+}
+
+async function purgeWalletIndexedDbs(): Promise<void> {
+  try {
+    const idb = (globalThis as unknown as { indexedDB?: IDBFactory }).indexedDB;
+    if (!idb || typeof idb.deleteDatabase !== 'function') return;
+
+    const names = new Set<string>(['beacon', 'WALLET_CONNECT_V2_INDEXED_DB']);
+    if (typeof idb.databases === 'function') {
+      try {
+        const dbs = await idb.databases();
+        for (const db of dbs) {
+          if (db?.name && /^(beacon|wallet_?connect|wc@)/i.test(db.name)) {
+            names.add(db.name);
+          }
+        }
+      } catch {
+        // browsers like Firefox may not support indexedDB.databases()
+      }
+    }
+
+    for (const dbName of names) {
+      try {
+        idb.deleteDatabase(dbName);
+      } catch {
+        // non-blocking best-effort cleanup
+      }
+    }
+  } catch {
+    // ignore IndexedDB errors in private browsing / SSR
+  }
+}
+
+/**
+ * Full wallet-connection reset for recovering from stale Beacon / WalletConnect pairings:
+ * clears active account, removes peers, destroys cached client, purges beacon/wc@2/walletconnect
+ * storage entries in localStorage & sessionStorage, and deletes stale Beacon/WC IndexedDB databases.
+ */
+export async function resetTezosWalletConnection(): Promise<{ clearedKeys: number }> {
+  clearTezosWalletSessionFlag();
+  const wallet = cachedWallet;
+  cachedWallet = null;
+  cachedNetworkKey = null;
+  subscribedClient = null;
+
+  if (wallet) {
+    try {
+      await wallet.clearActiveAccount();
+    } catch {
+      // continue cleanup even if clearActiveAccount fails
+    }
+    try {
+      await wallet.client.removeAllPeers?.(false);
+    } catch {
+      // continue cleanup even if peer transport is disconnected
+    }
+    try {
+      await wallet.client.destroy?.();
+    } catch {
+      // continue cleanup
+    }
+  }
+
+  const clearedLocal = purgeStorage(safeGetLocalStorage());
+  const clearedSession = purgeStorage(safeGetSessionStorage());
+  await purgeWalletIndexedDbs();
+
+  notifyActiveAccount(undefined);
+
+  return { clearedKeys: clearedLocal + clearedSession };
 }
 
 /**
@@ -345,5 +551,7 @@ export function setTezosSdkLoaderForTests(loader: (() => Promise<LoadedTezosSdk>
 export function resetTezosWalletCacheForTests(): void {
   cachedWallet = null;
   cachedNetworkKey = null;
+  subscribedClient = null;
   sdkLoaderOverride = null;
+  activeAccountListeners.clear();
 }
