@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  verify:
+    name: Scripts & Web Verification (Node 20)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install root & web dependencies
+        run: |
+          if [ -f package-lock.json ]; then npm ci; fi
+          npm --prefix apps/web ci
+
+      - name: Check scripts syntax
+        run: npm run scripts:check
+
+      - name: Run script unit tests
+        run: npm run scripts:test
+
+      - name: Typecheck web app
+        run: npm run web:typecheck
+
+      - name: Run web unit tests
+        run: npm run web:test
+
+      - name: Build web app
+        run: npm run web:build

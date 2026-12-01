@@ -62,11 +62,12 @@ interface PresetMeta {
   id: CodecPresetId;
   label: string;
   tag: string;
-  group: 'canary' | 'primitive';
+  group: 'canary' | 'recipe' | 'primitive';
   patch: Partial<CodecInput>;
 }
 
 const WEI_PER_MUTEZ = 1_000_000_000_000n;
+const BOB_TZ1_FIXTURE = 'tz1aSkwEot3L2kmUvcoxzjMomb9mvBNuzFK6';
 
 const PRESET_LIST: PresetMeta[] = [
   {
@@ -130,6 +131,62 @@ const PRESET_LIST: PresetMeta[] = [
       callDirection: 'evm_view_michelson',
       entrypoint: 'get_state_digest',
       natVal: '0',
+      valueWei: '0',
+      evmGasCap: '5000000',
+    },
+  },
+  {
+    id: 'recipe_tip_tz1',
+    label: 'Tip tz1 · XTZ',
+    tag: '1 XTZ · %default',
+    group: 'recipe',
+    patch: {
+      callDirection: 'evm_to_michelson',
+      kt1Target: DEFAULT_FIXTURES.aliceTz1,
+      entrypoint: 'default',
+      valueWei: '1000000000000000000',
+      evmGasCap: '5000000',
+    },
+  },
+  {
+    id: 'recipe_fa2_transfer',
+    label: 'FA2 transfer',
+    tag: 'TZIP-12',
+    group: 'recipe',
+    patch: {
+      callDirection: 'evm_to_michelson',
+      entrypoint: 'transfer',
+      fa2From: DEFAULT_FIXTURES.aliceTz1,
+      fa2To: BOB_TZ1_FIXTURE,
+      fa2TokenId: '0',
+      fa2Amount: '1000000',
+      valueWei: '0',
+      evmGasCap: '5000000',
+    },
+  },
+  {
+    id: 'recipe_pair_addr_string',
+    label: 'Cross-chain post · Pair(addr, str)',
+    tag: '%post_message',
+    group: 'recipe',
+    patch: {
+      callDirection: 'evm_to_michelson',
+      entrypoint: 'post_message',
+      addressVal: DEFAULT_FIXTURES.aliceTz1,
+      stringVal: 'hello from Etherlink EVM',
+      valueWei: '0',
+      evmGasCap: '5000000',
+    },
+  },
+  {
+    id: 'recipe_erc4626_deposit',
+    label: 'ERC-4626 deposit',
+    tag: 'Michelson → EVM',
+    group: 'recipe',
+    patch: {
+      callDirection: 'michelson_to_evm',
+      entrypoint: 'deposit(uint256,address)',
+      evmArgs: ['1000000000000000000', DEFAULT_FIXTURES.deadEvm],
       valueWei: '0',
       evmGasCap: '5000000',
     },
@@ -262,7 +319,8 @@ function getFieldVisibility(preset: CodecPresetId) {
       preset === 'string' ||
       preset === 'option_some' ||
       preset === 'canary_record_ping' ||
-      preset === 'canary_force_fail',
+      preset === 'canary_force_fail' ||
+      preset === 'recipe_pair_addr_string',
     showNat:
       preset === 'nat' ||
       preset === 'or_left' ||
@@ -271,8 +329,12 @@ function getFieldVisibility(preset: CodecPresetId) {
       preset === 'canary_get_state_digest',
     showInt: preset === 'int',
     showBytes: preset === 'bytes',
-    showAddress: preset === 'address' || preset === 'pair_addr_mutez',
+    showAddress:
+      preset === 'address' ||
+      preset === 'pair_addr_mutez' ||
+      preset === 'recipe_pair_addr_string',
     showMutez: preset === 'pair_addr_mutez',
+    showFa2: preset === 'recipe_fa2_transfer',
   };
 }
 
@@ -309,6 +371,7 @@ function GuardrailRow({ note }: { note: GuardrailNote }) {
 const EVM_SIGNATURE_PRESETS: Array<{
   sig: string;
   label: string;
+  tag?: string;
   direction: 'michelson_to_evm' | 'michelson_staticcall_evm';
   defaultArgs: string[];
 }> = [
@@ -317,6 +380,20 @@ const EVM_SIGNATURE_PRESETS: Array<{
     label: 'onMichelsonCallback(uint256,uint256)',
     direction: 'michelson_to_evm',
     defaultArgs: ['42', '1'],
+  },
+  {
+    sig: 'deposit(uint256,address)',
+    label: 'deposit(uint256,address)',
+    tag: 'ERC-4626',
+    direction: 'michelson_to_evm',
+    defaultArgs: ['1000000000000000000', DEFAULT_FIXTURES.deadEvm],
+  },
+  {
+    sig: 'withdraw(uint256,address,address)',
+    label: 'withdraw(uint256,address,address)',
+    tag: 'ERC-4626',
+    direction: 'michelson_to_evm',
+    defaultArgs: ['1000000000000000000', DEFAULT_FIXTURES.deadEvm, DEFAULT_FIXTURES.deadEvm],
   },
   {
     sig: 'transfer(address,uint256)',
@@ -369,6 +446,10 @@ export function CodecModule({
       valueWei: '1000000000000000',
       evmGasCap: String(network.evm.nacRecommendedGas || 5_000_000),
       evmArgs: ['42', '1'],
+      fa2From: DEFAULT_FIXTURES.aliceTz1,
+      fa2To: BOB_TZ1_FIXTURE,
+      fa2TokenId: '0',
+      fa2Amount: '1000000',
       callDirection: 'evm_to_michelson',
     };
     if (initialPreset) {
@@ -415,6 +496,8 @@ export function CodecModule({
   const kt1Valid = isValidTezosXAddress(input.kt1Target.trim());
   const evmValid = isValidEvmAddress(input.evmTarget.trim());
   const addrFieldIsTz4 = fieldVis.showAddress && isTz4Address(input.addressVal.trim());
+  const fa2FromIsTz4 = fieldVis.showFa2 && isTz4Address((input.fa2From ?? '').trim());
+  const fa2ToIsTz4 = fieldVis.showFa2 && isTz4Address((input.fa2To ?? '').trim());
   const triggeredCount = result.guardrails.filter((g) => g.triggered).length;
   const sortedGuardrails = useMemo(
     () =>
@@ -425,6 +508,9 @@ export function CodecModule({
   const applyPreset = (preset: PresetMeta) => {
     setInput((prev) => ({
       ...prev,
+      ...(prev.preset === 'recipe_tip_tz1' && !preset.patch.kt1Target
+        ? { kt1Target: network.michelson.evmGateway }
+        : {}),
       preset: preset.id,
       ...preset.patch,
     }));
@@ -458,6 +544,7 @@ export function CodecModule({
 
   const activeSnippetCode = snippets[snippetTab];
   const canaryPresets = PRESET_LIST.filter((p) => p.group === 'canary');
+  const recipePresets = PRESET_LIST.filter((p) => p.group === 'recipe');
   const primitivePresets = PRESET_LIST.filter((p) => p.group === 'primitive');
   const outPrefix = `${uid}-out`;
   const snipPrefix = `${uid}-snip`;
@@ -505,7 +592,11 @@ export function CodecModule({
                         setInput((prev) => ({
                           ...prev,
                           callDirection: dir.id,
-                          ...(dir.id === 'evm_view_michelson' && prev.entrypoint === 'record_ping'
+                          ...(dir.id === 'evm_to_michelson' && prev.entrypoint.includes('(')
+                            ? { entrypoint: 'default' }
+                            : {}),
+                          ...(dir.id === 'evm_view_michelson' &&
+                          (prev.entrypoint === 'record_ping' || prev.entrypoint.includes('('))
                             ? { entrypoint: 'get_state_digest' }
                             : {}),
                           ...(dir.id === 'michelson_to_evm' && prev.entrypoint === 'record_ping'
@@ -535,6 +626,21 @@ export function CodecModule({
               <div className="chip-row" role="group" aria-label="Canary presets">
                 <span className="chip-row-label">Canary</span>
                 {canaryPresets.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className="chip"
+                    aria-pressed={input.preset === preset.id}
+                    onClick={() => applyPreset(preset)}
+                  >
+                    <span className="mono">{preset.label}</span>
+                    <span className="chip-meta">{preset.tag}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="chip-row" role="group" aria-label="Ecosystem recipe presets">
+                <span className="chip-row-label">Ecosystem Recipes</span>
+                {recipePresets.map((preset) => (
                   <button
                     key={preset.id}
                     type="button"
@@ -677,6 +783,7 @@ export function CodecModule({
                         }
                       >
                         <span className="mono">{preset.label}</span>
+                        {preset.tag && <span className="chip-meta">{preset.tag}</span>}
                       </button>
                     ))}
                   </div>
@@ -753,10 +860,123 @@ export function CodecModule({
                 </>
               )}
 
-              {isEvmOrigin && input.preset === 'unit' && (
+              {isEvmOrigin && (input.preset === 'unit' || input.preset === 'recipe_erc4626_deposit') && (
                 <p className="field-hint" style={{ margin: 0 }}>
                   Unit primitive (<code>0x030b</code>) carries zero arguments.
                 </p>
+              )}
+
+              {isEvmOrigin && input.preset === 'recipe_tip_tz1' && (
+                <p className="field-hint" style={{ margin: 0 }}>
+                  Unit primitive (<code>0x030b</code>) to <code>%default</code> — tips a{' '}
+                  <code>tz1</code> recipient with <code>10¹²</code>-aligned XTZ (watch the{' '}
+                  <code>caller-equals-self</code> guardrail when targeting contract aliases).
+                </p>
+              )}
+
+              {isEvmOrigin && fieldVis.showFa2 && (
+                <div className="stack-sm">
+                  <div className="field">
+                    <div className="field-label">
+                      <label htmlFor={`${uid}-fa2-from`}>
+                        Sender <code>from_</code> <span className="muted">(tz1/2/3 or KT1)</span>
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() =>
+                          setInput((prev) => ({ ...prev, fa2From: DEFAULT_FIXTURES.aliceTz1 }))
+                        }
+                      >
+                        Use Alice tz1
+                      </button>
+                    </div>
+                    <input
+                      id={`${uid}-fa2-from`}
+                      className="input mono"
+                      value={input.fa2From ?? ''}
+                      onChange={(e) => setInput((prev) => ({ ...prev, fa2From: e.target.value }))}
+                      placeholder="tz1..."
+                      spellCheck={false}
+                      aria-invalid={fa2FromIsTz4}
+                    />
+                    {fa2FromIsTz4 && (
+                      <span role="alert" className="field-hint text-danger">
+                        BLS <code>tz4</code> is unsupported on the Tezos X Michelson interface.
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="field">
+                    <div className="field-label">
+                      <label htmlFor={`${uid}-fa2-to`}>
+                        Recipient <code>to_</code> <span className="muted">(tz1/2/3 or KT1)</span>
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setInput((prev) => ({ ...prev, fa2To: BOB_TZ1_FIXTURE }))}
+                      >
+                        Use Bob tz1
+                      </button>
+                    </div>
+                    <input
+                      id={`${uid}-fa2-to`}
+                      className="input mono"
+                      value={input.fa2To ?? ''}
+                      onChange={(e) => setInput((prev) => ({ ...prev, fa2To: e.target.value }))}
+                      placeholder="tz1..."
+                      spellCheck={false}
+                      aria-invalid={fa2ToIsTz4}
+                    />
+                    {fa2ToIsTz4 && (
+                      <span role="alert" className="field-hint text-danger">
+                        BLS <code>tz4</code> is unsupported on the Tezos X Michelson interface.
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid-2">
+                    <div className="field">
+                      <label htmlFor={`${uid}-fa2-token`} className="field-label">
+                        <span>
+                          <code>token_id</code> <span className="muted">(nat ≥ 0)</span>
+                        </span>
+                      </label>
+                      <input
+                        id={`${uid}-fa2-token`}
+                        className="input mono"
+                        inputMode="numeric"
+                        value={input.fa2TokenId ?? ''}
+                        onChange={(e) =>
+                          setInput((prev) => ({ ...prev, fa2TokenId: e.target.value }))
+                        }
+                        placeholder="0"
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor={`${uid}-fa2-amount`} className="field-label">
+                        <span>
+                          <code>amount</code> <span className="muted">(nat ≥ 0)</span>
+                        </span>
+                      </label>
+                      <input
+                        id={`${uid}-fa2-amount`}
+                        className="input mono"
+                        inputMode="numeric"
+                        value={input.fa2Amount ?? ''}
+                        onChange={(e) =>
+                          setInput((prev) => ({ ...prev, fa2Amount: e.target.value }))
+                        }
+                        placeholder="1000000"
+                      />
+                    </div>
+                  </div>
+                  <span className="field-hint">
+                    Encodes TZIP-12 single-tx{' '}
+                    <code>list (pair address (list (pair address (pair nat nat))))</code>.
+                  </span>
+                </div>
               )}
 
               {isEvmOrigin && fieldVis.showString && (
@@ -920,6 +1140,15 @@ export function CodecModule({
                     onClick={() => setInput((prev) => ({ ...prev, valueWei: '1000000000000000' }))}
                   >
                     0.001 XTZ
+                  </button>
+                  <button
+                    type="button"
+                    className="chip"
+                    onClick={() =>
+                      setInput((prev) => ({ ...prev, valueWei: '1000000000000000000' }))
+                    }
+                  >
+                    1 XTZ
                   </button>
                   <button
                     type="button"

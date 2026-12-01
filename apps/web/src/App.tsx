@@ -19,7 +19,14 @@ import type {
   GatewayHealth,
   ModuleTab,
   NetworkId,
+  TezosWalletState,
 } from './lib/types';
+import {
+  connectTezosWallet,
+  disconnectTezosWallet,
+  hasTezosWalletSessionFlag,
+  restoreTezosWalletSession,
+} from './lib/tezosWallet';
 import {
   clearWalletPreference,
   connectEvmWallet,
@@ -51,6 +58,10 @@ const VALID_PRESETS = new Set<CodecPresetId>([
   'canary_force_fail',
   'canary_burn_gas',
   'canary_get_state_digest',
+  'recipe_tip_tz1',
+  'recipe_fa2_transfer',
+  'recipe_pair_addr_string',
+  'recipe_erc4626_deposit',
 ]);
 
 interface ModuleMeta {
@@ -153,6 +164,13 @@ export default function App() {
   const [walletError, setWalletError] = useState<string | null>(null);
   const activeProviderRef = useRef<Eip1193Provider | null>(null);
   const walletUnsubRef = useRef<(() => void) | null>(null);
+
+  const [tezosWallet, setTezosWallet] = useState<TezosWalletState>({
+    address: null,
+    publicKey: null,
+    label: null,
+  });
+  const [tezosWalletBusy, setTezosWalletBusy] = useState<boolean>(false);
 
   const network = NETWORKS[networkId];
 
@@ -331,6 +349,46 @@ export default function App() {
     }
   }, [network]);
 
+  // Silently restore Tezos wallet ONLY if the user previously connected (zero lazy SDK fetch on fresh visits)
+  useEffect(() => {
+    if (!hasTezosWalletSessionFlag()) return;
+    let cancelled = false;
+    void restoreTezosWalletSession(network).then((restored) => {
+      if (!cancelled && restored && hasTezosWalletSessionFlag()) {
+        setTezosWallet(restored);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [network]);
+
+  const handleConnectTezos = useCallback(async () => {
+    setTezosWalletBusy(true);
+    setWalletError(null);
+    try {
+      const connected = await connectTezosWallet(network);
+      setTezosWallet(connected);
+    } catch (err) {
+      setWalletError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTezosWalletBusy(false);
+    }
+  }, [network]);
+
+  const handleDisconnectTezos = useCallback(async () => {
+    setTezosWalletBusy(true);
+    setWalletError(null);
+    try {
+      await disconnectTezosWallet();
+      setTezosWallet({ address: null, publicKey: null, label: null });
+    } catch (err) {
+      setWalletError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTezosWalletBusy(false);
+    }
+  }, []);
+
   const activeModule = MODULES.find((m) => m.id === activeTab) ?? MODULES[0];
 
   const onNavKeyDown = (e: KeyboardEvent<HTMLElement>) => {
@@ -358,6 +416,8 @@ export default function App() {
         healthLoading={healthLoading}
         evmWallet={evmWallet}
         walletBusy={walletBusy}
+        tezosWallet={tezosWallet}
+        tezosWalletBusy={tezosWalletBusy}
         walletError={walletError}
         theme={theme}
         onToggleTheme={handleToggleTheme}
@@ -366,6 +426,8 @@ export default function App() {
         onConnectEvm={handleConnectEvm}
         onDisconnectEvm={handleDisconnectEvm}
         onSwitchChain={handleSwitchChain}
+        onConnectTezos={handleConnectTezos}
+        onDisconnectTezos={handleDisconnectTezos}
       />
 
       <main className="main-content" id="main">
@@ -435,7 +497,10 @@ export default function App() {
                 network={network}
                 health={health}
                 evmWallet={evmWallet}
+                tezosWallet={tezosWallet}
+                tezosWalletBusy={tezosWalletBusy}
                 onConnectEvm={handleConnectEvm}
+                onConnectTezos={handleConnectTezos}
                 initialAddr={initialUrlRef.current.addr}
                 onAddrChange={setUrlAddr}
               />

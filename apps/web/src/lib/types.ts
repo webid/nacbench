@@ -112,7 +112,11 @@ export type CodecPresetId =
   | 'canary_echo_callback'
   | 'canary_force_fail'
   | 'canary_burn_gas'
-  | 'canary_get_state_digest';
+  | 'canary_get_state_digest'
+  | 'recipe_tip_tz1'
+  | 'recipe_fa2_transfer'
+  | 'recipe_pair_addr_string'
+  | 'recipe_erc4626_deposit';
 
 export interface CodecInput {
   preset: CodecPresetId;
@@ -128,6 +132,10 @@ export interface CodecInput {
   valueWei: string;
   evmGasCap: string;
   evmArgs?: string[];
+  fa2From?: string;
+  fa2To?: string;
+  fa2TokenId?: string;
+  fa2Amount?: string;
   callDirection:
     | 'evm_to_michelson'
     | 'michelson_to_evm'

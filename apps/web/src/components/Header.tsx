@@ -14,7 +14,13 @@ import {
 } from 'lucide-react';
 import { NETWORK_LIST } from '../lib/networks';
 import type { Theme } from '../lib/theme';
-import type { EvmWalletState, GatewayHealth, NetworkConfig, NetworkId } from '../lib/types';
+import type {
+  EvmWalletState,
+  GatewayHealth,
+  NetworkConfig,
+  NetworkId,
+  TezosWalletState,
+} from '../lib/types';
 
 interface HeaderProps {
   network: NetworkConfig;
@@ -22,6 +28,8 @@ interface HeaderProps {
   healthLoading: boolean;
   evmWallet: EvmWalletState;
   walletBusy: boolean;
+  tezosWallet: TezosWalletState;
+  tezosWalletBusy: boolean;
   walletError: string | null;
   theme: Theme;
   onToggleTheme: () => void;
@@ -30,6 +38,8 @@ interface HeaderProps {
   onConnectEvm: (rdns?: string) => Promise<void>;
   onDisconnectEvm: () => void;
   onSwitchChain: () => Promise<void>;
+  onConnectTezos: () => Promise<void>;
+  onDisconnectTezos: () => Promise<void>;
 }
 
 /** Collapse raw HTML / whitespace from upstream RPC error bodies into one readable line. */
@@ -327,12 +337,143 @@ function WalletMenu({
   );
 }
 
+function TezosWalletMenu({
+  network,
+  tezosWallet,
+  tezosWalletBusy,
+  onDisconnectTezos,
+}: {
+  network: NetworkConfig;
+  tezosWallet: TezosWalletState;
+  tezosWalletBusy: boolean;
+  onDisconnectTezos: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<'addr' | 'pk' | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const popId = useId();
+  const address = tezosWallet.address;
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  if (!address) return null;
+
+  const copyValue = async (slot: 'addr' | 'pk', value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(slot);
+      window.setTimeout(() => setCopiedKey(null), 1500);
+    } catch {
+      // clipboard unavailable in restricted contexts
+    }
+  };
+
+  return (
+    <div className="sync" ref={wrapRef}>
+      <button
+        type="button"
+        className="sync-pill"
+        aria-expanded={open}
+        aria-controls={popId}
+        onClick={() => setOpen((v) => !v)}
+        title={`Connected Tezos wallet: ${address}`}
+      >
+        <span className="dot dot-ok" aria-hidden="true" />
+        <span className="mono">{shortenAddress(address)}</span>
+        <ChevronDown size={13} className="chev" aria-hidden="true" />
+      </button>
+
+      {open && (
+        <div id={popId} className="popover stack-sm" role="dialog" aria-label="Connected Tezos wallet">
+          <div className="row-between">
+            <span className="popover-title">{tezosWallet.label || 'Tezos Wallet'}</span>
+            <span className="pill pill-sm pill-michelson">Michelson</span>
+          </div>
+
+          <dl className="telemetry-list">
+            <dt>Address</dt>
+            <dd className="break-all">{address}</dd>
+            <dt>Public key</dt>
+            <dd className="break-all">
+              {tezosWallet.publicKey ? tezosWallet.publicKey : <span className="muted">Unavailable</span>}
+            </dd>
+            <dt>Network</dt>
+            <dd>{network.michelson.chainId}</dd>
+          </dl>
+
+          <div className="row" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ flex: 1 }}
+              onClick={() => void copyValue('addr', address)}
+            >
+              {copiedKey === 'addr' ? (
+                <Check size={12} aria-hidden="true" />
+              ) : (
+                <Copy size={12} aria-hidden="true" />
+              )}
+              {copiedKey === 'addr' ? 'Copied' : 'Copy address'}
+            </button>
+            {tezosWallet.publicKey && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ flex: 1 }}
+                onClick={() => void copyValue('pk', tezosWallet.publicKey!)}
+              >
+                {copiedKey === 'pk' ? (
+                  <Check size={12} aria-hidden="true" />
+                ) : (
+                  <Copy size={12} aria-hidden="true" />
+                )}
+                {copiedKey === 'pk' ? 'Copied' : 'Copy public key'}
+              </button>
+            )}
+          </div>
+
+          <div className="divider" />
+
+          <button
+            type="button"
+            className="btn btn-sm btn-danger btn-block"
+            disabled={tezosWalletBusy}
+            onClick={() => {
+              setOpen(false);
+              void onDisconnectTezos();
+            }}
+          >
+            <LogOut size={13} aria-hidden="true" />
+            Disconnect
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Header({
   network,
   health,
   healthLoading,
   evmWallet,
   walletBusy,
+  tezosWallet,
+  tezosWalletBusy,
   walletError,
   theme,
   onToggleTheme,
@@ -341,6 +482,8 @@ export function Header({
   onConnectEvm,
   onDisconnectEvm,
   onSwitchChain,
+  onConnectTezos,
+  onDisconnectTezos,
 }: HeaderProps) {
   const wrongChain =
     evmWallet.address !== null &&
@@ -393,7 +536,7 @@ export function Header({
             />
           </div>
 
-          <div className="header-wallet row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+          <div className="header-wallet row" style={{ gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             {evmWallet.address ? (
               <>
                 <WalletMenu
@@ -422,9 +565,30 @@ export function Header({
                 style={{ height: 32 }}
                 onClick={() => void onConnectEvm()}
                 disabled={walletBusy}
+                title="Connect EIP-6963 / MetaMask / Rabby EVM wallet"
               >
                 <Wallet size={13} aria-hidden="true" />
-                {walletBusy ? 'Connecting…' : 'Connect wallet'}
+                {walletBusy ? 'Connecting…' : 'EVM wallet'}
+              </button>
+            )}
+            {tezosWallet.address ? (
+              <TezosWalletMenu
+                network={network}
+                tezosWallet={tezosWallet}
+                tezosWalletBusy={tezosWalletBusy}
+                onDisconnectTezos={onDisconnectTezos}
+              />
+            ) : (
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ height: 32 }}
+                onClick={() => void onConnectTezos()}
+                disabled={tezosWalletBusy}
+                title="Connect Tezos wallet via octez.connect (Temple, Kukai, Umami)"
+              >
+                <Wallet size={13} aria-hidden="true" />
+                {tezosWalletBusy ? 'Connecting…' : 'Tezos wallet'}
               </button>
             )}
             <button

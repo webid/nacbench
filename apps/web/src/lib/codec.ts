@@ -633,6 +633,23 @@ export function encodeSequence(encodedItems: Uint8Array[]): Uint8Array {
   return concatBytes(new Uint8Array([TAG_SEQ]), uint32BE(body.length), body);
 }
 
+/**
+ * Encode a TZIP-12 FA2 single-transaction `%transfer` parameter:
+ * `list (pair address (list (pair address (pair nat nat))))`
+ */
+export function encodeFa2Transfer(
+  fromAddr: string,
+  toAddr: string,
+  tokenId: string | number | bigint,
+  amount: string | number | bigint,
+): Uint8Array {
+  const fromBytes = encodeBytes(encodeTezosAddressBytes(fromAddr));
+  const toBytes = encodeBytes(encodeTezosAddressBytes(toAddr));
+  const txPair = encodePair(toBytes, encodePair(encodeNat(tokenId), encodeNat(amount)));
+  const transferBatch = encodePair(fromBytes, encodeSequence([txPair]));
+  return encodeSequence([transferBatch]);
+}
+
 export function packData(encodedMicheline: Uint8Array | string): Uint8Array {
   const raw = typeof encodedMicheline === 'string' ? hexToBytes(encodedMicheline) : encodedMicheline;
   return concatBytes(new Uint8Array([0x05]), raw);
@@ -1377,11 +1394,21 @@ function buildGuardrails(
     },
     {
       id: 'caller-equals-self',
-      severity: input.preset === 'canary_echo_callback' || isMichToEvm ? 'warning' : 'info',
-      title: 'Caller Alias & Callback Auth Guard',
+      severity:
+        input.preset === 'canary_echo_callback' ||
+        input.preset === 'recipe_tip_tz1' ||
+        isMichToEvm
+          ? 'warning'
+          : 'info',
+      title: 'Caller Alias & caller-equals-self Guard',
       detail:
-        'Cross-runtime callbacks arrive from the resolved KT1/EVM alias (NOT the gateway address). Guard reentrancy and pin authorizedKt1Alias.',
-      triggered: input.preset === 'canary_echo_callback' || isMichToEvm,
+        input.preset === 'recipe_tip_tz1'
+          ? 'Sending native XTZ via callMichelson to a contract alias routes through AliasForwarder with SENDER == SELF_ADDRESS. Never rely on SENDER == SELF_ADDRESS for auth, and keep valueWei divisible by 10^12.'
+          : 'Cross-runtime callbacks arrive from the resolved KT1/EVM alias (NOT the gateway address), and native XTZ tips to aliases can arrive with SENDER == SELF_ADDRESS. Guard reentrancy and pin authorizedKt1Alias.',
+      triggered:
+        input.preset === 'canary_echo_callback' ||
+        input.preset === 'recipe_tip_tz1' ||
+        isMichToEvm,
     },
     {
       id: 'null-source',
@@ -1473,6 +1500,30 @@ export function encodeCodecInput(input: CodecInput): CodecResult {
       case 'canary_get_state_digest':
         effectiveEntrypoint = effectiveEntrypoint || 'get_state_digest';
         encoded = encodeNat(input.natVal.trim() || '7');
+        break;
+      case 'recipe_tip_tz1':
+        effectiveEntrypoint = effectiveEntrypoint || 'default';
+        encoded = encodeUnit();
+        break;
+      case 'recipe_fa2_transfer': {
+        effectiveEntrypoint = effectiveEntrypoint || 'transfer';
+        const fromAddr = (input.fa2From !== undefined ? input.fa2From : input.addressVal).trim();
+        const toAddr = (input.fa2To !== undefined ? input.fa2To : input.addressVal).trim();
+        const tokenId = (input.fa2TokenId !== undefined ? input.fa2TokenId : '0').trim() || '0';
+        const amount = (input.fa2Amount !== undefined ? input.fa2Amount : '1000000').trim() || '0';
+        encoded = encodeFa2Transfer(fromAddr, toAddr, tokenId, amount);
+        break;
+      }
+      case 'recipe_pair_addr_string':
+        effectiveEntrypoint = effectiveEntrypoint || 'post_message';
+        encoded = encodePair(
+          encodeBytes(encodeTezosAddressBytes(input.addressVal)),
+          encodeString(input.stringVal),
+        );
+        break;
+      case 'recipe_erc4626_deposit':
+        effectiveEntrypoint = effectiveEntrypoint || 'deposit(uint256,address)';
+        encoded = encodeUnit();
         break;
       default:
         throw new Error(`Unsupported preset: ${String(input.preset)}`);

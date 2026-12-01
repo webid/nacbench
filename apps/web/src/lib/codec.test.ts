@@ -1,16 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_UINT256,
+  bytesToHex,
   computeBigMapKeyHash,
   decodeMicheline,
   decodeRawMichelineHex,
   decodeRevertPayload,
   encodeCodecInput,
   encodeMaterializeAliasCalldata,
+  encodeTezosAddressBytes,
   encodeUint256Checked,
   isTz4Address,
   isValidEvmAddress,
   isValidTezosXAddress,
+  parseEvmSignature,
   selectorOf,
 } from './codec';
 import { DEFAULT_FIXTURES, NETWORKS } from './networks';
@@ -364,5 +367,237 @@ describe('snippets — direction-accurate octez.js / EVM snippets & v25 methodsO
     expect(castCmd).toContain(`"${DEFAULT_FIXTURES.alicePubKey}"`);
     expect(castCmd).toContain(`--rpc-url ${net.evm.rpcUrl}`);
     expect(castCmd).toContain('--private-key "$EVM_PRIVATE_KEY"');
+  });
+});
+
+describe('codec — Horus 8.0 Builders Club ecosystem recipes & ERC-4626 ABI presets', () => {
+  const bobTz1 = 'tz1aSkwEot3L2kmUvcoxzjMomb9mvBNuzFK6';
+
+  it('encodes & round-trips recipe_tip_tz1 with 1 XTZ 10^12 alignment and caller-equals-self guardrail', () => {
+    const res = encodeCodecInput(
+      makeBaseInput({
+        preset: 'recipe_tip_tz1',
+        callDirection: 'evm_to_michelson',
+        kt1Target: DEFAULT_FIXTURES.aliceTz1,
+        entrypoint: 'default',
+        valueWei: '1000000000000000000',
+        evmGasCap: '5000000',
+      }),
+    );
+
+    expect(res.ok).toBe(true);
+    expect(res.michelineHex).toBe('0x030b');
+    expect(res.michelineByteLength).toBe(2);
+    expect(res.decodedExpression).toEqual({ prim: 'Unit' });
+    expect(decodeRawMichelineHex(res.michelineHex)).toEqual({
+      ok: true,
+      expression: { prim: 'Unit' },
+      bytesRead: 2,
+    });
+    expect(res.mutezAligned).toBe(true);
+    expect(res.dustRemainderWei).toBe('0');
+    expect(res.abiSelector).toBe(selectorOf('callMichelson(string,string,bytes)'));
+
+    const callerGuard = res.guardrails.find((g) => g.id === 'caller-equals-self');
+    expect(callerGuard?.triggered).toBe(true);
+    expect(callerGuard?.severity).toBe('warning');
+
+    const dustGuard = res.guardrails.find((g) => g.id === 'mutez-dust');
+    expect(dustGuard?.triggered).toBe(false);
+
+    const snippets = generateGuardrailedSnippets(
+      makeBaseInput({
+        preset: 'recipe_tip_tz1',
+        callDirection: 'evm_to_michelson',
+        kt1Target: DEFAULT_FIXTURES.aliceTz1,
+        entrypoint: 'default',
+        valueWei: '1000000000000000000',
+        evmGasCap: '5000000',
+      }),
+      res,
+      NETWORKS.previewnet,
+    );
+    expect(snippets.solidity).toContain(DEFAULT_FIXTURES.aliceTz1);
+    expect(snippets.solidity).toContain('hex"030b"');
+    expect(snippets.octezJs).toContain('0xde0b6b3a7640000');
+  });
+
+  it('encodes & round-trips recipe_fa2_transfer TZIP-12 list(pair address (list (pair address (pair nat nat))))', () => {
+    expect(isValidTezosXAddress(bobTz1)).toBe(true);
+
+    const res = encodeCodecInput(
+      makeBaseInput({
+        preset: 'recipe_fa2_transfer',
+        callDirection: 'evm_to_michelson',
+        entrypoint: 'transfer',
+        fa2From: DEFAULT_FIXTURES.aliceTz1,
+        fa2To: bobTz1,
+        fa2TokenId: '7',
+        fa2Amount: '2500000',
+        valueWei: '0',
+      }),
+    );
+
+    const expectedFromHex = bytesToHex(encodeTezosAddressBytes(DEFAULT_FIXTURES.aliceTz1), false);
+    const expectedToHex = bytesToHex(encodeTezosAddressBytes(bobTz1), false);
+    const expectedAst = [
+      {
+        prim: 'Pair',
+        args: [
+          { bytes: expectedFromHex },
+          [
+            {
+              prim: 'Pair',
+              args: [
+                { bytes: expectedToHex },
+                {
+                  prim: 'Pair',
+                  args: [{ int: '7' }, { int: '2500000' }],
+                },
+              ],
+            },
+          ],
+        ],
+      },
+    ];
+
+    expect(res.ok).toBe(true);
+    expect(res.michelineHex.startsWith('0x02')).toBe(true);
+    expect(res.decodedExpression).toEqual(expectedAst);
+    expect(decodeMicheline(res.michelineHex)).toEqual(expectedAst);
+    expect(decodeRawMichelineHex(res.michelineHex)).toEqual({
+      ok: true,
+      expression: expectedAst,
+      bytesRead: res.michelineByteLength,
+    });
+
+    // Reject tz4 BLS addresses in FA2 from_ / to_
+    const tz4Res = encodeCodecInput(
+      makeBaseInput({
+        preset: 'recipe_fa2_transfer',
+        callDirection: 'evm_to_michelson',
+        entrypoint: 'transfer',
+        fa2From: DEFAULT_FIXTURES.aliceTz1,
+        fa2To: DEFAULT_FIXTURES.sampleTz4Rejected,
+        fa2TokenId: '0',
+        fa2Amount: '1',
+      }),
+    );
+    expect(tz4Res.ok).toBe(false);
+    expect(tz4Res.error).toMatch(/tz4/i);
+  });
+
+  it('encodes & round-trips recipe_pair_addr_string as Pair(address_bytes, string)', () => {
+    const res = encodeCodecInput(
+      makeBaseInput({
+        preset: 'recipe_pair_addr_string',
+        callDirection: 'evm_to_michelson',
+        entrypoint: 'post_message',
+        addressVal: DEFAULT_FIXTURES.aliceTz1,
+        stringVal: 'hello from Etherlink EVM',
+        valueWei: '0',
+      }),
+    );
+
+    const expectedAddrHex = bytesToHex(encodeTezosAddressBytes(DEFAULT_FIXTURES.aliceTz1), false);
+    const expectedAst = {
+      prim: 'Pair',
+      args: [{ bytes: expectedAddrHex }, { string: 'hello from Etherlink EVM' }],
+    };
+
+    expect(res.ok).toBe(true);
+    expect(res.michelineHex.startsWith('0x0707')).toBe(true);
+    expect(res.decodedExpression).toEqual(expectedAst);
+    expect(decodeMicheline(res.michelineHex)).toEqual(expectedAst);
+    expect(decodeRawMichelineHex(res.michelineHex)).toEqual({
+      ok: true,
+      expression: expectedAst,
+      bytesRead: res.michelineByteLength,
+    });
+  });
+
+  it('encodes ERC-4626 deposit(uint256,address) and withdraw(uint256,address,address) accurately across %call_evm and staticcall_evm', () => {
+    const receiver = '0x000000000000000000000000000000000000dEaD';
+    const owner = '0x0d9de5e5d943c6e5118140e49b56f496d7f47003';
+    const assetsWei = '1000000000000000000'; // 1e18 = 0x0de0b6b3a7640000
+    const assetsWord = '0'.repeat(48) + '0de0b6b3a7640000';
+    const receiverWord = '0'.repeat(24) + '000000000000000000000000000000000000dead';
+    const ownerWord = '0'.repeat(24) + '0d9de5e5d943c6e5118140e49b56f496d7f47003';
+
+    // Confirm parseEvmSignature handles 2-arg and 3-arg ERC-4626 signatures cleanly
+    expect(parseEvmSignature('deposit(uint256,address)')).toEqual({
+      ok: true,
+      canonicalSig: 'deposit(uint256,address)',
+      name: 'deposit',
+      types: ['uint256', 'address'],
+    });
+    expect(parseEvmSignature('withdraw(uint256,address,address)')).toEqual({
+      ok: true,
+      canonicalSig: 'withdraw(uint256,address,address)',
+      name: 'withdraw',
+      types: ['uint256', 'address', 'address'],
+    });
+
+    // 1. deposit(uint256,address) -> selector 0x6e553f65
+    expect(selectorOf('deposit(uint256,address)')).toBe('0x6e553f65');
+
+    const depositCallEvm = encodeCodecInput(
+      makeBaseInput({
+        preset: 'recipe_erc4626_deposit',
+        callDirection: 'michelson_to_evm',
+        entrypoint: 'deposit(uint256,address)',
+        evmArgs: [assetsWei, receiver],
+      }),
+    );
+    expect(depositCallEvm.ok).toBe(true);
+    expect(depositCallEvm.abiSelector).toBe('0x6e553f65');
+    // 64 bytes args-only (NO 4-byte selector) = 128 hex chars + '0x' = 130 chars
+    expect(depositCallEvm.gatewayCalldataHex.length).toBe(130);
+    expect(depositCallEvm.gatewayCalldataHex).toBe('0x' + assetsWord + receiverWord);
+
+    const depositStatic = encodeCodecInput(
+      makeBaseInput({
+        preset: 'recipe_erc4626_deposit',
+        callDirection: 'michelson_staticcall_evm',
+        entrypoint: 'deposit(uint256,address)',
+        evmArgs: [assetsWei, receiver],
+      }),
+    );
+    expect(depositStatic.ok).toBe(true);
+    expect(depositStatic.abiSelector).toBe('0x6e553f65');
+    // 4-byte selector + 64 bytes args = 68 bytes = 136 hex chars + '0x' = 138 chars
+    expect(depositStatic.gatewayCalldataHex.length).toBe(138);
+    expect(depositStatic.gatewayCalldataHex).toBe('0x6e553f65' + assetsWord + receiverWord);
+
+    // 2. withdraw(uint256,address,address) -> selector 0xb460af94
+    expect(selectorOf('withdraw(uint256,address,address)')).toBe('0xb460af94');
+
+    const withdrawCallEvm = encodeCodecInput(
+      makeBaseInput({
+        callDirection: 'michelson_to_evm',
+        entrypoint: 'withdraw(uint256,address,address)',
+        evmArgs: [assetsWei, receiver, owner],
+      }),
+    );
+    expect(withdrawCallEvm.ok).toBe(true);
+    expect(withdrawCallEvm.abiSelector).toBe('0xb460af94');
+    // 96 bytes args-only (NO 4-byte selector) = 192 hex chars + '0x' = 194 chars
+    expect(withdrawCallEvm.gatewayCalldataHex.length).toBe(194);
+    expect(withdrawCallEvm.gatewayCalldataHex).toBe('0x' + assetsWord + receiverWord + ownerWord);
+
+    const withdrawStatic = encodeCodecInput(
+      makeBaseInput({
+        callDirection: 'michelson_staticcall_evm',
+        entrypoint: 'withdraw(uint256,address,address)',
+        evmArgs: [assetsWei, receiver, owner],
+      }),
+    );
+    expect(withdrawStatic.ok).toBe(true);
+    expect(withdrawStatic.abiSelector).toBe('0xb460af94');
+    // 4-byte selector + 96 bytes args = 100 bytes = 200 hex chars + '0x' = 202 chars
+    expect(withdrawStatic.gatewayCalldataHex.length).toBe(202);
+    expect(withdrawStatic.gatewayCalldataHex).toBe(
+      '0xb460af94' + assetsWord + receiverWord + ownerWord,
+    );
   });
 });

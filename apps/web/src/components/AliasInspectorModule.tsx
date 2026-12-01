@@ -25,6 +25,7 @@ import type {
   GatewayHealth,
   IdentityReport,
   NetworkConfig,
+  TezosWalletState,
 } from '../lib/types';
 import {
   captureBlockPinnedSnapshot,
@@ -52,6 +53,7 @@ import {
   switchEvmChain,
   type Eip1193Provider,
 } from '../lib/wallets';
+import { sendMaterializeAliasMichelsonTx } from '../lib/tezosWallet';
 import { DEFAULT_FIXTURES, SAFE_SINGLETON_FACTORY } from '../lib/networks';
 import { loadDefaultCanaryAddresses } from '../lib/canary';
 import {
@@ -75,6 +77,12 @@ interface TxLifecycleState {
   txHash?: string;
   error?: string;
   decodedSummary?: string;
+}
+
+interface MichelsonTxLifecycleState {
+  phase: 'idle' | 'signing' | 'submitted' | 'error';
+  opHash?: string;
+  error?: string;
 }
 
 function formatSignedBigInt(val: string | null, unit: string): string {
@@ -272,14 +280,20 @@ export function AliasInspectorModule({
   network,
   health,
   evmWallet,
+  tezosWallet,
+  tezosWalletBusy,
   onConnectEvm,
+  onConnectTezos,
   initialAddr,
   onAddrChange,
 }: {
   network: NetworkConfig;
   health: GatewayHealth | null;
   evmWallet: EvmWalletState;
+  tezosWallet: TezosWalletState;
+  tezosWalletBusy: boolean;
   onConnectEvm: (rdns?: string) => Promise<void>;
+  onConnectTezos: () => Promise<void>;
   initialAddr?: string;
   onAddrChange?: (addr: string) => void;
 }) {
@@ -305,6 +319,7 @@ export function AliasInspectorModule({
   const [pkStatus, setPkStatus] = useState<{ tone: 'ok' | 'warn'; text: string } | null>(null);
   const pkFetchSeqRef = useRef(0);
   const [txState, setTxState] = useState<TxLifecycleState>({ phase: 'idle' });
+  const [michTxState, setMichTxState] = useState<MichelsonTxLifecycleState>({ phase: 'idle' });
 
   // Step 3: Block-Pinned Dual-Runtime State-Diff state
   const [diffEvmAddr, setDiffEvmAddr] = useState<string>(DEFAULT_FIXTURES.freeRoutePoolEvm);
@@ -637,6 +652,30 @@ export function AliasInspectorModule({
     setStep('materialize');
   };
 
+  const handleSendMaterializeMichelson = async () => {
+    if (!matEvmValid) {
+      setMichTxState({
+        phase: 'error',
+        error: 'Provide a valid 42-character 0x EVM address to materialize its Michelson KT1 alias.',
+      });
+      return;
+    }
+    if (!tezosWallet.address) {
+      await onConnectTezos();
+      return;
+    }
+    setMichTxState({ phase: 'signing' });
+    try {
+      const { opHash } = await sendMaterializeAliasMichelsonTx(network, matEvmTrimmed);
+      setMichTxState({ phase: 'submitted', opHash });
+    } catch (err) {
+      setMichTxState({
+        phase: 'error',
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
   const txBusy = txState.phase === 'switching' || txState.phase === 'signing';
   const txProgress: { label: string; state: ProgressState }[] = [
     { label: 'Ready', state: txState.phase === 'idle' ? 'active' : 'done' },
@@ -653,6 +692,25 @@ export function AliasInspectorModule({
     },
     { label: 'Submitted', state: txState.phase === 'submitted' ? 'done' : 'todo' },
   ];
+
+  const michTxBusy = michTxState.phase === 'signing';
+  const michTxProgress: { label: string; state: ProgressState }[] = [
+    { label: 'Ready', state: michTxState.phase === 'idle' ? 'active' : 'done' },
+    {
+      label: 'Sign in Tezos wallet',
+      state:
+        michTxState.phase === 'signing'
+          ? 'active'
+          : michTxState.phase === 'submitted'
+            ? 'done'
+            : michTxState.phase === 'error'
+              ? 'error'
+              : 'todo',
+    },
+    { label: 'Submitted', state: michTxState.phase === 'submitted' ? 'done' : 'todo' },
+  ];
+  const anyMaterializeSubmitted =
+    txState.phase === 'submitted' || michTxState.phase === 'submitted';
 
   const stepPrefix = `${uid}-step`;
   const matPrefix = `${uid}-mat`;
@@ -697,18 +755,18 @@ export function AliasInspectorModule({
           },
           {
             id: 'materialize',
-            done: txState.phase === 'submitted',
+            done: anyMaterializeSubmitted,
             label: (
               <>
                 <span className="step-num" aria-hidden="true">
-                  {txState.phase === 'submitted' ? <Check size={12} /> : 2}
+                  {anyMaterializeSubmitted ? <Check size={12} /> : 2}
                 </span>
                 <span className="stepper-text">
                   <span className="stepper-title">Materialize alias</span>
                   <span className="stepper-sub">
-                    {txState.phase === 'submitted'
+                    {anyMaterializeSubmitted
                       ? 'Transaction submitted'
-                      : '0xbfe88b4b · wallet to send, CLI free'}
+                      : '0xbfe88b4b · %materialize_alias'}
                   </span>
                 </span>
               </>
@@ -798,6 +856,20 @@ export function AliasInspectorModule({
                 </div>
                 <div className="chip-row" role="group" aria-label="Address fixtures">
                   <span className="chip-row-label">Try</span>
+                  {tezosWallet.address && (
+                    <button
+                      type="button"
+                      className="chip"
+                      onClick={() => {
+                        setInspectInput(tezosWallet.address!);
+                        void runInspection(tezosWallet.address!);
+                      }}
+                    >
+                      <Wallet size={12} aria-hidden="true" />
+                      Use my Tezos wallet{' '}
+                      <span className="chip-meta mono">{tezosWallet.address.slice(0, 7)}…</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="chip"
@@ -1043,20 +1115,49 @@ export function AliasInspectorModule({
                 }
               />
               {materializeTab === 'evm_precompile' ? (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => {
-                    pkFetchSeqRef.current++;
-                    setPkLoading(false);
-                    setPkStatus(null);
-                    setMatTzAddress(DEFAULT_FIXTURES.aliceTz1);
-                    setMatPublicKey(DEFAULT_FIXTURES.alicePubKey);
-                    setTxState({ phase: 'idle' });
-                  }}
-                >
-                  Fill Alice fixture
-                </button>
+                <div className="row" style={{ gap: 6 }}>
+                  {tezosWallet.address && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        pkFetchSeqRef.current++;
+                        setPkLoading(false);
+                        setMatTzAddress(tezosWallet.address!);
+                        setMatPublicKey(tezosWallet.publicKey ?? '');
+                        setTxState({ phase: 'idle' });
+                        setPkStatus(
+                          tezosWallet.publicKey
+                            ? {
+                                tone: 'ok',
+                                text: `Filled from connected ${tezosWallet.label ?? 'Tezos wallet'}`,
+                              }
+                            : {
+                                tone: 'warn',
+                                text: 'Connected wallet did not expose a public key — click Fetch public key or paste it.',
+                              },
+                        );
+                      }}
+                    >
+                      <Wallet size={13} aria-hidden="true" />
+                      Fill from connected Tezos wallet
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      pkFetchSeqRef.current++;
+                      setPkLoading(false);
+                      setPkStatus(null);
+                      setMatTzAddress(DEFAULT_FIXTURES.aliceTz1);
+                      setMatPublicKey(DEFAULT_FIXTURES.alicePubKey);
+                      setTxState({ phase: 'idle' });
+                    }}
+                  >
+                    Fill Alice fixture
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"
@@ -1392,6 +1493,92 @@ export function AliasInspectorModule({
                       {`Pair "ethereum" (Pair "${matEvmTrimmed || DEFAULT_FIXTURES.freeRoutePoolEvm}" None)`}
                     </pre>
                   </div>
+
+                  <div className="card-inset stack-sm">
+                    <div className="row-between">
+                      <div className="stack-xs" style={{ minWidth: 0, flex: '1 1 260px' }}>
+                        <span className="row" style={{ gap: 8 }}>
+                          <strong className="strong small">Send on {network.label}</strong>
+                          <WalletNeedPill need="required" />
+                        </span>
+                        {tezosWallet.address ? (
+                          <span className="field-hint break-all">
+                            From <code>{tezosWallet.address}</code> (
+                            {tezosWallet.label ?? 'Tezos wallet'}) →{' '}
+                            <code>{network.michelson.evmGateway}</code>
+                          </span>
+                        ) : (
+                          <span className="field-hint">
+                            Connect a Tezos wallet (Temple, Kukai, Umami via octez.connect) to sign
+                            in-browser, or use the <code>octez-client</code> /{' '}
+                            <code>@tezos-x/octez.js</code> CLI snippets below.
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="row" style={{ gap: 6 }}>
+                        {tezosWallet.address ? (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={michTxBusy || !matEvmValid}
+                            onClick={() => void handleSendMaterializeMichelson()}
+                          >
+                            {michTxBusy ? (
+                              <Loader2 size={14} className="spin" aria-hidden="true" />
+                            ) : (
+                              <Send size={14} aria-hidden="true" />
+                            )}
+                            {michTxBusy ? 'Confirm in wallet…' : 'Send %materialize_alias'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            disabled={tezosWalletBusy}
+                            onClick={() => void onConnectTezos()}
+                          >
+                            <Wallet size={14} aria-hidden="true" />
+                            {tezosWalletBusy ? 'Connecting…' : 'Connect Tezos wallet'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {tezosWallet.address && (
+                      <Progress
+                        ariaLabel="Michelson materialize operation progress"
+                        steps={michTxProgress}
+                      />
+                    )}
+                  </div>
+
+                  {michTxState.phase === 'submitted' && michTxState.opHash && (
+                    <div aria-live="polite" className="alert alert-ok" style={{ alignItems: 'center' }}>
+                      <ShieldCheck size={15} aria-hidden="true" />
+                      <span className="break-all" style={{ flex: 1 }}>
+                        Submitted op <code>{michTxState.opHash}</code>
+                      </span>
+                      <a
+                        href={`${network.michelson.explorerUrl.replace(/\/$/, '')}/${michTxState.opHash}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn btn-sm"
+                      >
+                        TzKT <ExternalLink size={12} aria-hidden="true" />
+                      </a>
+                    </div>
+                  )}
+
+                  {michTxState.phase === 'error' && michTxState.error && (
+                    <div role="alert" className="alert alert-danger">
+                      <XCircle size={14} aria-hidden="true" />
+                      <div className="stack-xs" style={{ minWidth: 0 }}>
+                        <strong className="strong">Operation rejected / failed</strong>
+                        <code className="xsmall break-all muted">{michTxState.error}</code>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="stack-sm">
                     <div className="code-head">

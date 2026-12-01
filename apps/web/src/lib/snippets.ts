@@ -6,6 +6,26 @@ function escapeSolString(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
+function getRecipeNote(input: CodecInput, evmSig: string): string | null {
+  if (input.preset === 'recipe_tip_tz1') {
+    return 'Recipe: Tip tz1 with 10^12-aligned XTZ (%default, Unit 0x030b) — guard caller-equals-self on contract aliases';
+  }
+  if (input.preset === 'recipe_fa2_transfer') {
+    return 'Recipe: TZIP-12 FA2 %transfer — list (pair address (list (pair address (pair nat nat))))';
+  }
+  if (input.preset === 'recipe_pair_addr_string') {
+    return 'Recipe: Cross-chain post — Pair(address_bytes, string) to %post_message (auth on sp.sender, never sp.source)';
+  }
+  if (
+    input.preset === 'recipe_erc4626_deposit' ||
+    evmSig.startsWith('deposit(') ||
+    evmSig.startsWith('withdraw(')
+  ) {
+    return `Recipe: ERC-4626 yield vault cross-runtime call (${evmSig})`;
+  }
+  return null;
+}
+
 export function generateGuardrailedSnippets(
   input: CodecInput,
   result: CodecResult,
@@ -18,11 +38,21 @@ export function generateGuardrailedSnippets(
   const valueWei = input.valueWei.trim() || '0';
   const michelineNoPrefix = (result.michelineHex || '0x030b').replace(/^0x/i, '');
   const isView = input.callDirection === 'evm_view_michelson';
+  const rawCalldataHex = result.gatewayCalldataHex || '0x';
+  const rawCalldataNoPrefix = rawCalldataHex.replace(/^0x/i, '');
+  const evmSig = ep.includes('(')
+    ? ep
+    : input.callDirection === 'michelson_staticcall_evm'
+      ? 'echoView(uint256)'
+      : 'onMichelsonCallback(uint256,uint256)';
+  const recipeNote = getRecipeNote(input, evmSig);
+  const recipeSolComment = recipeNote ? `// ${recipeNote}\n` : '';
+  const recipePyComment = recipeNote ? `# ${recipeNote}\n` : '';
 
   const solidity = `// SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
-// Target Network: ${network.label} (Chain ID ${network.evm.chainId})
+${recipeSolComment}// Target Network: ${network.label} (Chain ID ${network.evm.chainId})
 // CRITICAL: 0xff00...0007 has EXTCODESIZE == 0 -> NEVER use high-level Solidity interfaces!
 contract NacSnippet {
     address internal constant NAC_GATEWAY = ${network.evm.precompile};
@@ -61,14 +91,6 @@ contract NacSnippet {
     }
 }`;
 
-  const rawCalldataHex = result.gatewayCalldataHex || '0x';
-  const rawCalldataNoPrefix = rawCalldataHex.replace(/^0x/i, '');
-  const evmSig = ep.includes('(')
-    ? ep
-    : input.callDirection === 'michelson_staticcall_evm'
-      ? 'echoView(uint256)'
-      : 'onMichelsonCallback(uint256,uint256)';
-
   let valueHex = '0x0';
   try {
     const v = BigInt(valueWei);
@@ -84,7 +106,7 @@ contract NacSnippet {
 
   let octezJs: string;
   if (input.callDirection === 'evm_to_michelson') {
-    octezJs = `// EVM -> Michelson NAC Call — ${network.label} (Chain ID ${network.evm.chainId})
+    octezJs = `${recipeSolComment}// EVM -> Michelson NAC Call — ${network.label} (Chain ID ${network.evm.chainId})
 // Target Precompile: ${network.evm.precompile} (EXTCODESIZE == 0)
 // Direction: evm_to_michelson (uses callMichelson(string,string,bytes) calldata — NOT %call_evm!)
 const WEI_PER_MUTEZ = 1_000_000_000_000n;
@@ -109,7 +131,7 @@ const txHash = await window.ethereum.request({
 });
 console.log('Submitted EVM -> Michelson NAC tx:', txHash);`;
   } else if (input.callDirection === 'evm_view_michelson') {
-    octezJs = `// EVM -> Michelson Read-Only View — ${network.label} (Chain ID ${network.evm.chainId})
+    octezJs = `${recipeSolComment}// EVM -> Michelson Read-Only View — ${network.label} (Chain ID ${network.evm.chainId})
 // Precompile: ${network.evm.precompile} -> callMichelsonView(string,string,bytes) (0x8326329c)
 const response = await fetch('${network.evm.rpcUrl}', {
   method: 'POST',
@@ -131,7 +153,7 @@ const response = await fetch('${network.evm.rpcUrl}', {
 const { result: rawMichelineHex } = await response.json();
 console.log('Michelson view raw Micheline bytes:', rawMichelineHex);`;
   } else if (input.callDirection === 'michelson_to_evm') {
-    octezJs = `// @tezos-x/octez.js v25.1 — ${network.label} (${network.michelson.chainId})
+    octezJs = `${recipeSolComment}// @tezos-x/octez.js v25.1 — ${network.label} (${network.michelson.chainId})
 // Enshrined Michelson EVM Gateway: ${network.michelson.evmGateway}
 import { TezosToolkit } from '@tezos-x/octez.js';
 
@@ -153,7 +175,7 @@ const op = await gateway.methodsObject.call_evm({
 await op.confirmation(1);
 console.log('Confirmed cross-runtime op:', op.hash);`;
   } else {
-    octezJs = `// @tezos-x/octez.js v25.1 — Michelson -> EVM staticcall_evm View (${network.label})
+    octezJs = `${recipeSolComment}// @tezos-x/octez.js v25.1 — Michelson -> EVM staticcall_evm View (${network.label})
 // Enshrined Michelson EVM Gateway: ${network.michelson.evmGateway}
 import { TezosToolkit } from '@tezos-x/octez.js';
 
@@ -173,7 +195,7 @@ const rawReturnBytes = await gateway.contractViews
 console.log('EVM staticcall_evm return bytes:', rawReturnBytes);`;
   }
 
-  const smartpy = `# SmartPy v0.17+ (@sp.module) — ${network.label}
+  const smartpy = `${recipePyComment}# SmartPy v0.17+ (@sp.module) — ${network.label}
 # Enshrined Gateway: ${network.michelson.evmGateway}
 # WARNING: EVM-originated calls arrive with sp.source == "${NULL_SOURCE_ADDRESS}".
 # Always authenticate on sp.sender (resolved EVM alias), never sp.source!
