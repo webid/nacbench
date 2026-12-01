@@ -177,6 +177,10 @@ describe('rpc — gateway health, identity inspection, and block-pinned state di
     expect(snapA.evmBalanceWei).toBe('1000000000000000000');
     expect(snapA.evmCodeBytes).toBe(4);
     expect(snapA.michelsonBalanceMutez).toBe('2500000');
+    expect(snapA.michelsonStorage).toEqual({
+      _note: 'Enshrined EVM Gateway has no Michelson storage (/storage returns 404 by design)',
+    });
+    expect(requestedUrls.some((u) => u.endsWith('/storage'))).toBe(false);
     expect(snapA.bigMapValue).toEqual({ string: 'ping-1' });
     expect(requestedUrls.some((u) => u.includes('/blocks/100/context/big_maps/77/expr'))).toBe(true);
 
@@ -300,5 +304,42 @@ describe('rpc — gateway health, identity inspection, and block-pinned state di
     expect(unrevealed.checkedSources).toHaveLength(3);
     expect(unrevealed.error).toContain('octez-client show address');
     expect(fetchSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('fetches /storage for non-gateway KT1 contracts while skipping /storage for the enshrined EVM Gateway', async () => {
+    const net = NETWORKS.previewnet;
+    const regularKt1 = 'KT1JcRVBhqTivsAbsrjS5BuKiYtmhjb6jn3Z';
+    const requestedUrls: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.endsWith('/blocks/200/header')) return jsonResponse({ level: 200 });
+        if (url.endsWith('/balance')) return jsonResponse('1000000');
+        if (url.endsWith(`/contracts/${regularKt1}/storage`)) return jsonResponse({ int: '42' });
+        return jsonResponse({}, 404);
+      }),
+    );
+
+    const regularSnap = await captureBlockPinnedSnapshot(net, {
+      label: 'Regular KT1',
+      pinnedBlock: 200,
+      michelsonAddress: regularKt1,
+    });
+    expect(regularSnap.michelsonStorage).toEqual({ int: '42' });
+    expect(requestedUrls.some((u) => u.endsWith(`/contracts/${regularKt1}/storage`))).toBe(true);
+
+    requestedUrls.length = 0;
+    const gwSnap = await captureBlockPinnedSnapshot(net, {
+      label: 'Gateway KT1',
+      pinnedBlock: 200,
+      michelsonAddress: net.michelson.evmGateway,
+    });
+    expect(gwSnap.michelsonStorage).toEqual({
+      _note: 'Enshrined EVM Gateway has no Michelson storage (/storage returns 404 by design)',
+    });
+    expect(requestedUrls.some((u) => u.endsWith('/storage'))).toBe(false);
   });
 });

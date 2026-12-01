@@ -42,22 +42,21 @@ export interface BeaconWalletLike {
   clearActiveAccount: () => Promise<void>;
 }
 
-interface TezosWalletContractLike {
-  methodsObject: {
-    materialize_alias: (params: {
-      0: string;
-      1: string;
-      2: string | null;
-    }) => {
-      send: () => Promise<{ opHash: string }>;
-    };
+interface TezosTransferParamsLike {
+  to: string;
+  amount: number;
+  parameter?: {
+    entrypoint: string;
+    value: unknown;
   };
 }
 
 interface TezosToolkitLike {
   setWalletProvider: (wallet: BeaconWalletLike) => void;
   wallet: {
-    at: (address: string) => Promise<TezosWalletContractLike>;
+    transfer: (params: TezosTransferParamsLike) => {
+      send: () => Promise<{ opHash: string }>;
+    };
   };
 }
 
@@ -512,7 +511,8 @@ export async function resetTezosWalletConnection(): Promise<{ clearedKeys: numbe
 
 /**
  * Send EVM (0x...) -> Michelson (KT1...) `%materialize_alias` via connected Tezos wallet.
- * Uses `tezos.wallet.at(...)` + `.methodsObject.materialize_alias({ 0: 'ethereum', 1: evmAddr, 2: null })`.
+ * Uses `tezos.wallet.transfer(...)` with the exact Micheline parameter directly (avoiding
+ * `wallet.at()`, because enshrined gateway KT18oDJJKX... returns HTTP 404 on `/storage`).
  */
 export async function sendMaterializeAliasMichelsonTx(
   network: NetworkConfig,
@@ -532,12 +532,20 @@ export async function sendMaterializeAliasMichelsonTx(
   const tezos = new sdk.TezosToolkit(network.michelson.rpcUrl);
   tezos.setWalletProvider(wallet);
 
-  const gw = await tezos.wallet.at(network.michelson.evmGateway);
-  const op = await gw.methodsObject
-    .materialize_alias({
-      0: 'ethereum',
-      1: trimmed,
-      2: null,
+  const op = await tezos.wallet
+    .transfer({
+      to: network.michelson.evmGateway,
+      amount: 0,
+      parameter: {
+        entrypoint: 'materialize_alias',
+        value: {
+          prim: 'Pair',
+          args: [
+            { string: 'ethereum' },
+            { prim: 'Pair', args: [{ string: trimmed }, { prim: 'None' }] },
+          ],
+        },
+      },
     })
     .send();
 

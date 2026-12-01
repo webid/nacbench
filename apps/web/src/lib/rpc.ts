@@ -349,6 +349,8 @@ export async function captureBlockPinnedSnapshot(
     bigMapKeyHash = computeBigMapKeyHash(opts.bigMapKeyType ?? 'nat', opts.bigMapKey).exprHash;
   }
 
+  const isEnshrinedGateway = michelsonAddress === network.michelson.evmGateway;
+
   const [
     mHeaderRes,
     evmBalRes,
@@ -373,7 +375,7 @@ export async function captureBlockPinnedSnapshot(
           `/chains/main/blocks/${height}/context/contracts/${michelsonAddress}/balance`,
         )
       : Promise.resolve<RpcCallResult<string>>({ ok: false }),
-    michelsonAddress && michelsonAddress.startsWith('KT1')
+    michelsonAddress && michelsonAddress.startsWith('KT1') && !isEnshrinedGateway
       ? michelsonGet<unknown>(
           network.michelson.rpcUrl,
           `/chains/main/blocks/${height}/context/contracts/${michelsonAddress}/storage`,
@@ -417,7 +419,11 @@ export async function captureBlockPinnedSnapshot(
     evmCodeBytes,
     michelsonAddress,
     michelsonBalanceMutez,
-    michelsonStorage: mStorageRes.ok ? mStorageRes.result : undefined,
+    michelsonStorage: isEnshrinedGateway
+      ? { _note: 'Enshrined EVM Gateway has no Michelson storage (/storage returns 404 by design)' }
+      : mStorageRes.ok
+        ? mStorageRes.result
+        : undefined,
     bigMapId: hasBigMap ? opts.bigMapId : undefined,
     bigMapKey: hasBigMap ? opts.bigMapKey : undefined,
     bigMapKeyHash,

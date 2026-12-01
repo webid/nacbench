@@ -70,8 +70,7 @@ function createMockTezosSdk(opts?: {
   let activeAccount = opts?.activeAccount;
   const beaconOptionsHistory: Array<Record<string, unknown>> = [];
   const rpcUrlsHistory: string[] = [];
-  const walletAtCalls: string[] = [];
-  const materializeArgsHistory: unknown[] = [];
+  const transferCalls: unknown[] = [];
   const callOrder: string[] = [];
   const eventSubscribers = new Map<string, Array<(account?: TezosActiveAccount) => void>>();
 
@@ -134,17 +133,10 @@ function createMockTezosSdk(opts?: {
   class MockTezosToolkit {
     setWalletProvider = setWalletProvider;
     wallet = {
-      at: vi.fn(async (address: string) => {
-        walletAtCalls.push(address);
+      transfer: vi.fn((params: unknown) => {
+        transferCalls.push(params);
         return {
-          methodsObject: {
-            materialize_alias: vi.fn((params: unknown) => {
-              materializeArgsHistory.push(params);
-              return {
-                send: vi.fn(async () => ({ opHash: opts?.opHash ?? 'opTestMaterializeHash123' })),
-              };
-            }),
-          },
+          send: vi.fn(async () => ({ opHash: opts?.opHash ?? 'opTestMaterializeHash123' })),
         };
       }),
     };
@@ -165,8 +157,7 @@ function createMockTezosSdk(opts?: {
     loader,
     beaconOptionsHistory,
     rpcUrlsHistory,
-    walletAtCalls,
-    materializeArgsHistory,
+    transferCalls,
     callOrder,
     requestPermissions,
     getActiveAccount,
@@ -365,7 +356,7 @@ describe('tezosWallet — network mapping, ACTIVE_ACCOUNT_SET, lazy restore, res
     unsub();
   });
 
-  it('sends %materialize_alias via wallet.at() + methodsObject({ 0: "ethereum", 1: evmAddr, 2: null })', async () => {
+  it('sends %materialize_alias directly via tezos.wallet.transfer() with exact Micheline Pair (zero /storage fetch)', async () => {
     createMockBrowserWindow();
     const mock = createMockTezosSdk({
       activeAccount: {
@@ -388,12 +379,20 @@ describe('tezosWallet — network mapping, ACTIVE_ACCOUNT_SET, lazy restore, res
     expect(res).toEqual({ opHash: 'ooMaterializeOpHashLiveVerified' });
     expect(mock.rpcUrlsHistory).toEqual([NETWORKS.previewnet.michelson.rpcUrl]);
     expect(mock.setWalletProvider).toHaveBeenCalledTimes(1);
-    expect(mock.walletAtCalls).toEqual([NETWORKS.previewnet.michelson.evmGateway]);
-    expect(mock.materializeArgsHistory).toEqual([
+    expect(mock.transferCalls).toEqual([
       {
-        0: 'ethereum',
-        1: evmAddr,
-        2: null,
+        to: NETWORKS.previewnet.michelson.evmGateway,
+        amount: 0,
+        parameter: {
+          entrypoint: 'materialize_alias',
+          value: {
+            prim: 'Pair',
+            args: [
+              { string: 'ethereum' },
+              { prim: 'Pair', args: [{ string: evmAddr }, { prim: 'None' }] },
+            ],
+          },
+        },
       },
     ]);
   });
